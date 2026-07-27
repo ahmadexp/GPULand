@@ -39,12 +39,15 @@ publication under the OCP Time Appliances Project.
 ```
 gpuland/            python package
   fabric.py         data plane: build arms A/B, flip circuits (THE core primitive)
+  controller.py     arm-B daemon: predictors (oracle/corrupted/EWMA), timed
+                    flips with the δ_r dark period, UDP event listener
   probes/           stdlib-only UDP sender/receiver, run inside containers
 configs/            fabric topology + rates (YAML)
 scripts/
   launch_nodes.sh   start the 7 containers
   provision_containers.sh  one-time: iperf3 into containers
   calibrate_fabric.py      go/no-go gate: rates, flip latency, contention
+  smoke_controller.py      synthetic workload driver for controller timing tests
 docs/design.md      experiment design + data-plane rationale
 lab-notes/          dated notes: every session with results or decisions
 var/                runtime state and calibration output (gitignored)
@@ -61,6 +64,11 @@ python3 -m gpuland.fabric build-packet --oversub 4   # arm A
 python3 -m gpuland.fabric build-circuit              # arm B
 python3 -m gpuland.fabric circuit-up 0 3             # manual circuit flip
 python3 -m gpuland.fabric status
+
+# arm-B controller (after build-circuit); smoke-test it without GPUs:
+python3 -m gpuland.controller run --mode corrupted --sigma-ms 10 --cpu 32,33 &
+python3 scripts/smoke_controller.py --iters 40       # with --ranks 1 above
+python3 -m gpuland.controller timer-cal              # scheduler wake precision
 ```
 
 **Do not run experiments before `calibrate_fabric.py flip` reports p99
@@ -73,7 +81,10 @@ that number.
 - [x] Calibration on GPUland: **GO** — flip p50 0.78 ms / p99 1.40 ms
       (kernel counters, 30 trials), all rates 94.9% of nominal, spine
       contention exact ([lab note](lab-notes/2026-07-27-fabric-calibration-results.md))
-- [ ] Circuit controller daemon (oracle / corrupted-oracle / EWMA predictor)
+- [x] Circuit controller daemon (oracle / corrupted-oracle / EWMA): smoke-
+      tested on the box — circuits live at t̂ with **0.3 ms std** actuation
+      noise, timer wakes at µs precision, UDP event path p99 1.4 ms
+      ([lab note](lab-notes/2026-07-27-controller-build-and-timing.md))
 - [ ] Workload harness (GEMM-spin + collectives + UDP timing events)
 - [ ] Sweep runner + the curve
 

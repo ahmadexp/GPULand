@@ -60,7 +60,8 @@ controller as a dark period at trickle rate. Crossbar constraint (one
 circuit per source port, one per destination port) is validated in
 `Fabric.set_circuits` — violations warn loudly.
 
-The controller (next build item) pre-fires circuits at `t̂ − δ_r` where t̂
+The controller (`controller.py`, built and smoke-tested 2026-07-27:
+circuits live at t̂ ± 0.3 ms std) pre-fires circuits at `t̂ − δ_r` where t̂
 is the predicted collective start:
 
 - **oracle**: t̂ = true start (reads the actual schedule) → the floor of
@@ -115,9 +116,16 @@ one kernel clock makes them directly comparable.
    flow is bounded by remaining destination-port capacity (port
    saturation, as on a real switch), not full rate.
 
-Remaining pre-sweep items (with the controller): UDP event-path latency
-(~100 µs expected, must be ≪ ε), CPU pinning map (7 NCCL socket threads /
-controller / tc / antagonists on disjoint EPYC cores).
+4. **controller timing** (`controller.py timer-cal` + smoke): scheduler
+   wake precision, UDP event-path latency, circuit-live-vs-target error.
+   **Measured 2026-07-27: wakes p99 1.3 µs; event path p50 179 µs / p99
+   1.4 ms (≪ ε ✓); oracle places circuits live at t̂ with 0.06 ms mean /
+   0.31 ms std / 0.64 ms max steady-state — discard ~6 warmup iters.**
+   Controller runs pinned (`--cpu 32,33`); flips never run on the
+   listener thread; a warm-up action 25 ms ahead makes apply cost uniform.
+
+Remaining pre-sweep item: full CPU pinning map (7 NCCL socket threads /
+controller / antagonists on disjoint EPYC cores).
 
 ## Sweep budget
 
