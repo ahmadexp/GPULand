@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from gpuland.fabric import Fabric, FabricConfig, VethMap  # noqa: E402
+from gpuland.fabric import PAIR_BASE, Fabric, FabricConfig, VethMap  # noqa: E402
 
 CAL_DIR = Path(__file__).resolve().parent.parent / "var" / "calibration"
 WORK = "/work/gpuland"  # repo path as seen from inside the containers
@@ -56,8 +56,10 @@ def iperf3(src: int, dst: int, cfg: FabricConfig, secs: int = 5) -> float:
 
 def iperf3_pair(flows: list[tuple[int, int]], cfg: FabricConfig, secs: int = 5) -> list[float]:
     """Concurrent TCP flows (one per (src,dst)); returns achieved bits/s each."""
-    for i, (_, dst) in enumerate(flows):
+    for dst in {d for _, d in flows}:  # kill once per dst BEFORE starting any
         dexec(dst, "pkill", "-f", "iperf3", check=False)
+    time.sleep(0.2)
+    for i, (_, dst) in enumerate(flows):
         dexec(dst, "iperf3", "-s", "-1", "-D", "-p", str(5201 + i))
     time.sleep(0.5)
     procs = []
@@ -105,18 +107,31 @@ def test_flip(fab: Fabric, cfg: FabricConfig, trials: int, src: int = 0, dst: in
     latencies_ms, api_ms = [], []
     for t in range(trials):
         rx_path = f"{WORK}/var/calibration/flip_rx_{t}.jsonl"
-        dexec(dst, "python3", f"{WORK}/gpuland/probes/udp_receiver.py",
-              "--port", "9000", "--out", rx_path, "--duration", "6", detach=True)
-        time.sleep(0.3)
-        dexec(src, "python3", f"{WORK}/gpuland/probes/udp_sender.py",
-              "--dst", cfg.ips[dst], "--port", "9000",
-              "--pps", "8000", "--size", "1200", "--duration", "5", detach=True)
+        # taskset: probe stalls masquerade as data-path latency, so pin the
+        # probes to dedicated (arbitrary high) cores away from general load
+        rx = subprocess.Popen(
+            ["docker", "exec", f"node{dst}", "taskset", "-c", "96", "python3",
+             f"{WORK}/gpuland/probes/udp_receiver.py",
+             "--port", "9000", "--out", rx_path, "--duration", "6"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(0.8)  # container exec + interpreter start + bind
+        tx = subprocess.Popen(
+            ["docker", "exec", f"node{src}", "taskset", "-c", "32", "python3",
+             f"{WORK}/gpuland/probes/udp_sender.py",
+             "--dst", cfg.ips[dst], "--port", "9000",
+             "--pps", "8000", "--size", "1200", "--duration", "5"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(2.0)  # settle at saturated trickle
         t_flip = time.monotonic_ns()
         api_ms.append(fab.set_circuit(src, dst, up=True))
-        time.sleep(4.0)  # let receiver finish and dump
+        _, rx_err = rx.communicate(timeout=20)  # receiver exits after its duration
+        tx.communicate(timeout=20)
         fab.set_circuit(src, dst, up=False)
-        lat = _flip_changepoint(CAL_DIR / f"flip_rx_{t}.jsonl", t_flip)
+        rx_file = CAL_DIR / f"flip_rx_{t}.jsonl"
+        if not rx_file.exists():
+            print(f"  trial {t:2d}: receiver wrote nothing; stderr: {rx_err.strip()[:300]}")
+            continue
+        lat = _flip_changepoint(rx_file, t_flip)
         if lat is not None:
             latencies_ms.append(lat)
             print(f"  trial {t:2d}: effective {lat:7.2f} ms   (api {api_ms[-1]:.2f} ms)")
@@ -158,6 +173,78 @@ def _flip_changepoint(rx_file: Path, t_flip_ns: int, bucket_ms: float = 1.0) -> 
     return None
 
 
+def test_flip_kernel(fab: Fabric, cfg: FabricConfig, trials: int,
+                     src: int = 0, dst: int = 3) -> dict:
+    """Authoritative flip latency: poll the pair leaf's dequeue byte counter
+    over netlink (~0.8 ms/sample) while a saturating UDP stream keeps the
+    trickle queue full. The counter-rate step (the queued packets draining
+    at the new rate) marks when the flip is effective on the data path.
+    No in-container probe processes — their scheduling stalls polluted the
+    e2e variant's tail."""
+    from pyroute2 import IPRoute
+
+    fab.build_circuit()
+    ipr = IPRoute()
+    idx = ipr.link_lookup(ifname=fab.vmap.veth(dst))[0]
+    handle = 0x1_0000 | (PAIR_BASE + src)
+
+    def read_bytes() -> int:
+        for c in ipr.get_classes(index=idx):
+            if c["handle"] == handle:
+                return c.get_attr("TCA_STATS")["bytes"]
+        raise RuntimeError("pair class vanished")
+
+    trickle_Bps = cfg.trickle_rate / 8
+    latencies = []
+    for t in range(trials):
+        tx = subprocess.Popen(
+            ["docker", "exec", f"node{src}", "taskset", "-c", "32", "python3",
+             f"{WORK}/gpuland/probes/udp_sender.py",
+             "--dst", cfg.ips[dst], "--port", "9000",
+             "--pps", "8000", "--size", "1200", "--duration", "4"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)  # trickle queue certainly full (fills in ~250 ms)
+        samples: list[tuple[int, int]] = []
+        t_flip_ns = None
+        flip_at = time.monotonic() + 0.1
+        t_end = time.monotonic() + 0.6
+        while time.monotonic() < t_end:
+            samples.append((time.monotonic_ns(), read_bytes()))
+            if t_flip_ns is None and time.monotonic() >= flip_at:
+                t_flip_ns = time.monotonic_ns()
+                fab.set_circuit(src, dst, up=True)
+        tx.communicate(timeout=15)
+        fab.set_circuit(src, dst, up=False)
+        # first inter-sample dequeue rate > 3x trickle after the flip = the
+        # queued backlog draining at the new rate
+        lat = None
+        for (t0, b0), (t1, b1) in zip(samples, samples[1:]):
+            if t1 <= t_flip_ns:
+                continue
+            rate_Bps = (b1 - b0) / ((t1 - t0) / 1e9)
+            if rate_Bps > 3 * trickle_Bps:
+                lat = (t1 - t_flip_ns) / 1e6
+                break
+        if lat is None:
+            print(f"  trial {t:2d}: no rate step seen in window")
+        else:
+            latencies.append(lat)
+            print(f"  trial {t:2d}: kernel-effective {lat:6.2f} ms")
+        time.sleep(0.3)
+    res = {"trials": trials, "kernel_ms": latencies}
+    if latencies:
+        res["summary"] = {
+            "p50_ms": statistics.median(latencies),
+            "p99_ms": sorted(latencies)[max(0, int(0.99 * len(latencies)) - 1)],
+            "max_ms": max(latencies),
+        }
+        s = res["summary"]
+        verdict = "GO" if s["p99_ms"] < 10 else "NO-GO (escalate: eBPF-EDT or coarser ε floor)"
+        print(f"  => p50 {s['p50_ms']:.2f} ms  p99 {s['p99_ms']:.2f} ms  "
+              f"max {s['max_ms']:.2f} ms  (~0.8 ms poll resolution)  [{verdict}]")
+    return res
+
+
 def test_contention(fab: Fabric, cfg: FabricConfig, oversub: float) -> dict:
     fab.build_packet(oversub)
     spine = int(cfg.port_rate / oversub)
@@ -172,7 +259,7 @@ def test_contention(fab: Fabric, cfg: FabricConfig, oversub: float) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("test", choices=["rates", "flip", "contention", "all"])
+    ap.add_argument("test", choices=["rates", "flip", "flip-e2e", "contention", "all"])
     ap.add_argument("--oversub", type=float, default=4.0)
     ap.add_argument("--trials", type=int, default=20)
     args = ap.parse_args()
@@ -186,6 +273,8 @@ def main() -> int:
         if name == "rates":
             out = test_rates(fab, cfg, args.oversub)
         elif name == "flip":
+            out = test_flip_kernel(fab, cfg, args.trials)
+        elif name == "flip-e2e":
             out = test_flip(fab, cfg, args.trials)
         else:
             out = test_contention(fab, cfg, args.oversub)

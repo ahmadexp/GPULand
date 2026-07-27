@@ -188,10 +188,15 @@ class ShellTc:
     also the hot-path fallback when pyroute2 is unavailable."""
 
     def _run(self, *args: str) -> None:
-        subprocess.run(["tc", *args], check=True, capture_output=True, text=True)
+        p = subprocess.run(["tc", *args], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError(f"tc {' '.join(args)} -> {p.stderr.strip()}")
 
     def root_htb(self, dev: str) -> None:
-        self._run("qdisc", "replace", "dev", dev, "root", "handle", "1:",
+        # HTB rejects qdisc "change", which is what replace-over-existing
+        # becomes — so tear down any old tree first (builds are idempotent).
+        self.del_root(dev)
+        self._run("qdisc", "add", "dev", dev, "root", "handle", "1:",
                   "htb", "default", f"{DEFAULT_LEAF:x}")
 
     def add_class(self, dev: str, parent: int, minor: int, rate: int, ceil: int,

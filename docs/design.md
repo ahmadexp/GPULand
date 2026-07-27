@@ -100,12 +100,20 @@ one kernel clock makes them directly comparable.
 
 1. **flip**: command→data-path-effective latency distribution. GO if p99 in
    single-digit ms (ε sweep floor is ~0.5–1 ms). NO-GO → escalate to
-   eBPF-EDT.
+   eBPF-EDT. **Measured 2026-07-27: p50 0.78 ms, p99 1.40 ms, max 1.57 ms
+   (kernel byte-counter method, 30 trials) — GO.** Caveat: measure kernel
+   state from the kernel; the in-container UDP probe variant (`flip-e2e`)
+   shows 22–42 ms outliers that are Python probe scheduling stalls, not
+   data-path latency.
 2. **rates**: achieved vs nominal for intra / spine / circuit / trickle
-   paths (07-24 reference: 1.88 Gbit achieved at 2 Gbit nominal — calibrate,
-   don't trust nominal).
-3. **contention**: two inter-pod flows into one node share ~R_spine/2 each;
-   intra flow unaffected.
+   paths. **Measured 2026-07-27: uniformly 94.9% of nominal on all four
+   paths** (1898/2000, 474.6/500, 47.5/50, 1897.6/2000 Mbit) — use achieved
+   rates as effective R in analysis.
+3. **contention**: two inter-pod flows into one node share ~R_spine/2 each.
+   **Measured 2026-07-27: 237.4 + 237.2 Mbit — exact split.** Note the
+   correct fairness expectation for mixed traffic: a concurrent intra-pod
+   flow is bounded by remaining destination-port capacity (port
+   saturation, as on a real switch), not full rate.
 
 Remaining pre-sweep items (with the controller): UDP event-path latency
 (~100 µs expected, must be ≪ ε), CPU pinning map (7 NCCL socket threads /

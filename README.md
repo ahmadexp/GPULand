@@ -70,7 +70,9 @@ that number.
 ## Status
 
 - [x] Repo scaffold, fabric data plane (`fabric.py`), calibration suite
-- [ ] Calibration run on GPUland (flip latency = go/no-go)
+- [x] Calibration on GPUland: **GO** — flip p50 0.78 ms / p99 1.40 ms
+      (kernel counters, 30 trials), all rates 94.9% of nominal, spine
+      contention exact ([lab note](lab-notes/2026-07-27-fabric-calibration-results.md))
 - [ ] Circuit controller daemon (oracle / corrupted-oracle / EWMA predictor)
 - [ ] Workload harness (GEMM-spin + collectives + UDP timing events)
 - [ ] Sweep runner + the curve
