@@ -41,6 +41,8 @@ gpuland/            python package
   fabric.py         data plane: build arms A/B, flip circuits (THE core primitive)
   controller.py     arm-B daemon: predictors (oracle/corrupted/EWMA), timed
                     flips with the δ_r dark period, UDP event listener
+  train_loop.py     per-rank workload: GEMM-spin to a programmed deadline,
+                    ring all-reduce + inter-pod P2P (NCCL), emits events
   probes/           stdlib-only UDP sender/receiver, run inside containers
 configs/            fabric topology + rates (YAML)
 scripts/
@@ -48,6 +50,7 @@ scripts/
   provision_containers.sh  one-time: iperf3 into containers
   calibrate_fabric.py      go/no-go gate: rates, flip latency, contention
   smoke_controller.py      synthetic workload driver for controller timing tests
+  run_workload.sh          launch train_loop on all 7 nodes, collect logs
 docs/design.md      experiment design + data-plane rationale
 lab-notes/          dated notes: every session with results or decisions
 var/                runtime state and calibration output (gitignored)
@@ -85,7 +88,11 @@ that number.
       tested on the box — circuits live at t̂ with **0.3 ms std** actuation
       noise, timer wakes at µs precision, UDP event path p99 1.4 ms
       ([lab note](lab-notes/2026-07-27-controller-build-and-timing.md))
-- [ ] Workload harness (GEMM-spin + collectives + UDP timing events)
+- [x] Workload harness (`train_loop.py`): first full-size A/B cells on all
+      7 T4s — packet 4:1 costs **+197%** step time vs the circuit-oracle
+      floor; corrupted oracle at σ=50 ms costs **+1.4%**; both arms match
+      analytic predictions to ≤0.3%
+      ([lab note](lab-notes/2026-07-27-train-loop-first-ab-points.md))
 - [ ] Sweep runner + the curve
 
 ## License

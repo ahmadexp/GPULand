@@ -22,13 +22,18 @@ Arm A — packet (build_packet): static, no runtime changes.
     Inter-pod flows into node d share the spine inner class — the
     oversubscription mechanism that produces m_cong > 1 on exposed traffic.
 
-Arm B — circuit (build_circuit): per-pair leaves, rate-flipped at runtime.
+Arm B — circuit (build_circuit): the story's "electrical leaf, optical
+spine" — intra-pod pairs are static full-rate leaves *identical to arm A's*
+(pods are packet switches in both arms; the arms differ only in the spine),
+and only inter-pod pairs are circuit leaves, rate-flipped at runtime.
     veth_d root 1: htb (default 0x99)
     └── 1:1    port class           rate R       ceil R
         ├── 1:99  default leaf
-        └── 1:5s  pair leaf (s→d)   rate trickle ceil trickle   [no circuit]
+        ├── 1:3s  intra-pod leaf    rate R/(n-1) ceil R      (per source s)
+        └── 1:5s  pair leaf (s→d, inter-pod only)
+                                    rate trickle ceil trickle   [no circuit]
                                     rate R       ceil R          [circuit up]
-    A "circuit" for (s, d) is the pair leaf at full rate; tearing it down
+    A "circuit" for (s, d) = that pair leaf at full rate; tearing it down
     returns it to the trickle rate (kept > 0 so TCP/NCCL connections
     survive — the Etalon trick). The flip primitive is an in-place HTB
     class change (validated on this testbed 2026-07-24); no filters are
@@ -326,8 +331,12 @@ class Fabric:
             for s in range(cfg.n_nodes):
                 if s == d:
                     continue
-                minor = PAIR_BASE + s
-                self.shell.add_class(dev, PORT, minor, tr, tr)
+                if cfg.same_pod(s, d):  # electrical leaf: same static class as arm A
+                    minor = INTRA_BASE + s
+                    self.shell.add_class(dev, PORT, minor, R // (cfg.n_nodes - 1), R)
+                else:                   # optical spine: circuit leaf, starts dark
+                    minor = PAIR_BASE + s
+                    self.shell.add_class(dev, PORT, minor, tr, tr)
                 self.shell.leaf_fifo(dev, minor, cfg.buffer_pkts)
                 self.shell.filter_src(dev, FILTER_PRIO_BASE + s, cfg.ips[s], minor)
         self.circuits = set()
@@ -338,6 +347,8 @@ class Fabric:
     def set_circuit(self, src: int, dst: int, up: bool) -> float:
         """Flip one directed pair; returns API latency in ms."""
         cfg = self.cfg
+        if cfg.same_pod(src, dst):
+            raise ValueError(f"({src},{dst}) is intra-pod: circuits only cross the spine")
         rate = cfg.port_rate if up else cfg.trickle_rate
         dev = self.vmap.veth(dst)
         minor = PAIR_BASE + src
@@ -418,7 +429,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"packet fabric up: port {cfg.port_rate} bit/s, oversub {args.oversub}:1")
     elif args.cmd == "build-circuit":
         fab.build_circuit()
-        print(f"circuit fabric up: all pairs at trickle {cfg.trickle_rate} bit/s")
+        print(f"circuit fabric up: intra-pod static full rate, "
+              f"inter-pod pairs dark at trickle {cfg.trickle_rate} bit/s")
     elif args.cmd in ("circuit-up", "circuit-down"):
         ms = fab.set_circuit(args.src, args.dst, up=args.cmd == "circuit-up")
         print(f"{args.cmd} {args.src}->{args.dst}: api {ms:.2f} ms")

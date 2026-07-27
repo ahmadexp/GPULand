@@ -47,9 +47,15 @@ results demand the shared trunk, the IFB upgrade is localized to
 
 ## Arm B — predictive circuit fabric
 
-Per-pair leaf classes on each destination veth, one per source. A circuit
-for (s→d) = that leaf at full rate R; no circuit = trickle (50 Mbit — keeps
-TCP/NCCL connections alive, the Etalon trick). The flip primitive is an
+"Electrical leaf, optical spine": intra-pod pairs get the *same static
+full-rate leaves as arm A* (pods are packet switches in both arms — a
+fairness rule: the arms differ only in what the spine is), and each
+inter-pod pair gets a circuit leaf on the destination veth. A circuit for
+(s→d) = that leaf at full rate R; no circuit = trickle (50 Mbit — keeps
+TCP/NCCL connections alive, the Etalon trick). The default circuit set —
+the rank ring's pod-boundary crossings, both directions:
+(2,3),(3,2),(6,0),(0,6) — is a valid crossbar (each node appears exactly
+once as src and once as dst). The flip primitive is an
 in-place HTB class change (`tc class change` semantics over rtnetlink) —
 the mechanism validated on 2026-07-24. **No filters are touched at
 runtime**; this was chosen over filter-rewiring designs because the

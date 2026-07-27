@@ -304,7 +304,7 @@ class Controller:
         elif ev == "iter_start":
             self.on_iter_start(msg["iter"], msg["t_ns"])
         elif ev == "coll_start":
-            self.on_coll_start(msg["iter"], msg["t_ns"])
+            self.on_coll_start(msg["iter"], msg["t_ns"], msg.get("rank", 0))
         elif ev == "coll_end":
             self.on_coll_end(msg["iter"], msg["rank"])
 
@@ -330,7 +330,13 @@ class Controller:
                 if t_hat is not None:
                     self._schedule_cycle(n, it, t_hat, t_true_ns=None, eps_ms=None)
 
-    def on_coll_start(self, n: int, t_ns: int) -> None:
+    def on_coll_start(self, n: int, t_ns: int, rank: int = 0) -> None:
+        # rank 0 announces the schedule, so only its coll_start is the
+        # apples-to-apples truth for the accuracy metric (ranks that skip
+        # the P2P phase run a constant phase-length early — first-arrival
+        # would smear that offset into live_vs_coll_start)
+        if rank != 0:
+            return
         with self.lock:
             it = self._iter(n)
             if "coll_start" in it:
