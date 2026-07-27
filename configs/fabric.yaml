@@ -1,0 +1,11 @@
+# GPUland emulated-fabric topology.
+# 7 nodes (one per T4), two pods; inter-pod traffic crosses the emulated spine.
+nodes: 7
+ip_template: "10.99.0.1{i}"   # node i -> 10.99.0.1i on the ocsnet bridge
+pods:
+  - [0, 1, 2]
+  - [3, 4, 5, 6]
+rates:
+  port: 2gbit      # validated 94%-fidelity operating point (2026-07-24)
+  trickle: 50mbit  # non-circuit pairs: keeps TCP/NCCL connections alive
+buffer_packets: 500  # pfifo depth per leaf = the switch port's output buffer

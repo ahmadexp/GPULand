@@ -1,0 +1,22 @@
+[project]
+name = "gpuland"
+version = "0.1.0"
+description = "Emulated packet-vs-circuit fabric testbed for ML training: the performance-vs-prediction-error curve"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+# Container-side code (gpuland/probes, workload harness) is stdlib-only by
+# convention; these dependencies are for the host-side control plane.
+dependencies = [
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+host = ["pyroute2>=0.7"]   # fast-path netlink circuit flips; falls back to tc(8)
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["gpuland", "gpuland.probes"]
