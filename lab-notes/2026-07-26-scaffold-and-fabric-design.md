@@ -56,9 +56,25 @@ validation, 2026-07-26 experiment design + extension-paths research).
 - [ ] ISPCS'26 deadline unconfirmed — determines whether organic mode makes
       the submission or the camera-ready.
 
-## Untested-code warning
+## On-box shakedown (same day, non-root portion)
 
-fabric.py and the calibration suite were written off-box and have not yet
-run on GPUland. Known risk spots: pyroute2 `replace-class` parameter
-shapes, u32 filter syntax under the shell path, iperf3 JSON field names on
-the image's version. First on-box session should expect a shakedown pass.
+Deployed via rsync to `/home/user/ocs-testbed/gpuland`; 7 containers
+launched, iperf3 provisioned into all of them. Verified working: veth
+discovery + cache (`0:vethecc913c … 6:veth473d710`), fabric CLI, shell-tc
+fallback path. Environment facts learned:
+
+- **No pip on the host python and no non-interactive sudo** → pyroute2 not
+  installed; hot path currently shells out to tc (fork+exec, expect a few
+  ms per flip). The `flip` calibration will decide whether that's already
+  single-digit-ms or whether we need pyroute2 (vendor it or get pip on the
+  box) before the sweep.
+- Root steps (build fabric, calibration) need an interactive sudo password;
+  run them on the box or via `ssh -t`.
+
+Still untested (needs root): HTB build (u32 filter syntax under shell
+path), calibration suite end-to-end, iperf3 JSON field names
+(image ships iperf3 3.9).
+
+Next command to run (on box, from `/home/user/ocs-testbed/gpuland`):
+`sudo python3 scripts/calibrate_fabric.py all` — record rates, flip p50/p99,
+and contention shares here.
