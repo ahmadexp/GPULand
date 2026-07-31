@@ -5,18 +5,35 @@ The fabric (`fabric.py`) provides one primitive: flip a per-pair HTB leaf
 between trickle and full rate (~1 ms effective, calibrated 2026-07-27).
 This daemon decides *when* to flip. It listens for UDP timing events from
 the workload, forms a prediction t̂ of the next collective's start, and
-runs the reconfiguration sequence around it:
+walks an ordered list of circuit *configurations* (the bipartite
+round-robin matchings of the workload's all-to-all) open-loop from that
+single prediction. With per-round allotment A = T_sub + δ_r + s (s = slack,
+an early-error absorption buffer at every boundary — without it the
+schedule cuts a δ_r tail off every round and even the oracle pays the
+trickle drain, see the Option A plan §11.3):
 
-    t̂ - g - δ_r   reconf: all circuits -> trickle (the dark period begins;
-                   a real OCS is dark while its crossbar moves)
-    t̂ - g         circuits live at full rate (g = guard band, fired early
-                   on purpose; 0 by default)
-    coll_end       circuits -> trickle (torn down when every rank reports)
+    t̂ - g + k·A - δ_r   reconf k: all circuits -> trickle (dark; a real
+                         OCS is dark while its crossbar moves)
+    t̂ - g + k·A         configuration k live at full rate
+    ...                  for k = 0..S-1 (S = 1 reproduces the old cycle)
+    coll_end             circuits -> trickle (torn down when every rank
+                         reports; g = guard band, may be NEGATIVE — §11
+                         predicts deliberately-late firing is optimal)
+
+T_sub comes from the workload's `sched` datagram (nominal per-round
+transmission time), falling back to --t-sub-ms.
 
 δ_r is always paid in full: if the prediction (or its delivery) is so late
 that t̂ - g - δ_r is already past, reconf fires immediately and the
 circuits go live δ_r later — the stall this causes is the phenomenon being
 measured, not an error to hide.
+
+--clock-skew-ms (ξ) models a fabric actuator whose clock runs ξ off the
+job's: it offsets the *scheduled* warm/reconf deadlines only (t_up and
+reactive teardown are unaffected — see _schedule_cycle). ε_pred (the
+predictor's own error, logged as eps_ms) and ξ (skew_ms) are logically
+separate error sources injected at different layers; ε_total = eps_ms +
+skew_ms is the quantity the per-step penalty analysis actually cares about.
 
 Predictor modes (the x-axis of the experiment):
 
@@ -227,24 +244,44 @@ class DryFabric:
         for src, dst in pairs - self.circuits:
             self.set_circuit(src, dst, up=True)
 
+    def reconcile(self) -> list[tuple[int, int]]:
+        return []
+
 
 # ---------------------------------------------------------------- controller
 
 class Controller:
-    def __init__(self, fab, pairs: set[tuple[int, int]], delta_r_ns: int,
-                 guard_ns: int, predictor, ranks: int, log_path: Path):
+    def __init__(self, fab, schedule: list[set[tuple[int, int]]], delta_r_ns: int,
+                 guard_ns: int, predictor, ranks: int, log_path: Path,
+                 slack_ns: int = 0, t_sub_ns: int = 0, clock_skew_ns: int = 0):
         self.fab = fab
-        self.pairs = pairs
+        self.schedule = schedule            # ordered circuit configurations
+        self.pairs = max(schedule, key=len)  # largest config: prime / seeding
         self.delta_r_ns = delta_r_ns
         self.guard_ns = guard_ns
+        self.slack_ns = slack_ns
+        self.t_sub_ns = t_sub_ns            # fallback when sched omits it
+        self.clock_skew_ns = clock_skew_ns  # fabric-actuator clock offset (Arm U)
         self.pred = predictor
         self.ranks = ranks
         self.timer = Timer()
         self.shutdown = threading.Event()
-        # iter -> {"up_act", "t_hat", "coll_end_ranks", "iter_start", "coll_start"}
+        # iter -> {"up_acts", "t_hat", "coll_end_ranks", "iter_start", "coll_start"}
         self.iters: dict[int, dict] = {}
+        # Highest iteration whose reconfiguration cycle has been scheduled.
+        # coll_end for an iteration older than this must NOT tear circuits
+        # down: a newer iteration already owns the fabric. Without this, a
+        # coll_end datagram that arrives after the next iteration's `sched`
+        # (routine — the P2P-phase ranks report up to ~26 ms late) wipes the
+        # circuits that were just brought up, and the whole next collective
+        # runs at trickle (measured: 24 s instead of 0.6 s).
+        self.active_iter = -1
+        # iter -> scheduled-but-not-yet-fired actions, so a completed
+        # iteration can cancel its own pending warm/reconf
+        self.pending: dict[int, list] = {}
+        self.clobbers_avoided = 0
         self.lock = threading.Lock()
-        self.apply_comp_ns = int(1.5 * MS) * max(len(pairs), 1)  # refined by prime + EWMA
+        self.apply_comp_ns = int(1.5 * MS) * max(len(self.pairs), 1)  # refined by prime + EWMA
         # accumulated for the exit summary
         self.rx_lat_us: list[float] = []
         self.wake_err_us: list[float] = []
@@ -300,7 +337,8 @@ class Controller:
         if ev == "stop":
             self.shutdown.set()
         elif ev == "sched":
-            self.on_sched(msg["iter"], msg["t_coll_ns"])
+            self.on_sched(msg["iter"], msg["t_coll_ns"],
+                          msg.get("t_sub_ns"), msg.get("subphases"))
         elif ev == "iter_start":
             self.on_iter_start(msg["iter"], msg["t_ns"])
         elif ev == "coll_start":
@@ -311,15 +349,20 @@ class Controller:
     def _iter(self, n: int) -> dict:
         return self.iters.setdefault(n, {"coll_end_ranks": set()})
 
-    def on_sched(self, n: int, t_coll_ns: int) -> None:
+    def on_sched(self, n: int, t_coll_ns: int, t_sub_ns: int | None = None,
+                 subphases: int | None = None) -> None:
         if self.pred.name == "ewma":
             return  # ewma must not see the oracle's schedule
+        if subphases is not None and subphases != len(self.schedule):
+            self.log(kind="error", err=f"sched announces {subphases} sub-phases "
+                     f"but controller has {len(self.schedule)} configurations")
         with self.lock:
             it = self._iter(n)
             if "t_hat" in it:
                 return  # first announcement wins
             t_hat, eps_ms = self.pred.corrupt(t_coll_ns)
-            self._schedule_cycle(n, it, t_hat, t_true_ns=t_coll_ns, eps_ms=eps_ms)
+            self._schedule_cycle(n, it, t_hat, t_true_ns=t_coll_ns, eps_ms=eps_ms,
+                                 t_sub_ns=t_sub_ns)
 
     def on_iter_start(self, n: int, t_ns: int) -> None:
         with self.lock:
@@ -349,8 +392,11 @@ class Controller:
                     self.pred.observe(t_ns - it["iter_start"])
                 if "t_hat" not in it:  # warmup: no prediction existed — react
                     self.log(kind="predict", iter=n, mode="ewma-reactive")
-                    it["t_hat"] = t_ns
-                    self._fire_reconf(n, it, time.monotonic_ns(), time.monotonic_ns())
+                    # fire the whole configuration schedule from now: t̂ such
+                    # that config 0's reconf is due immediately
+                    self._schedule_cycle(
+                        n, it, time.monotonic_ns() + self.guard_ns + self.delta_r_ns,
+                        t_true_ns=None, eps_ms=None)
 
     def on_coll_end(self, n: int, rank: int) -> None:
         with self.lock:
@@ -358,11 +404,25 @@ class Controller:
             it["coll_end_ranks"].add(rank)
             if len(it["coll_end_ranks"]) < self.ranks:
                 return
-            # collective done at trickle before the circuit even fired? cancel it
-            up_act = it.get("up_act")
-            if up_act is not None:
-                up_act.cancelled = True
+            # collective done at trickle before some circuits even fired?
+            # cancel every not-yet-fired up (one per configuration)...
+            for act in it.get("up_acts", {}).values():
+                if act is not None:
+                    act.cancelled = True
+            # ...and cancel this iteration's still-pending warm/reconf, which
+            # would otherwise fire mid-way through a later iteration
+            for act in self.pending.pop(n, []):
+                act.cancelled = True
             self.iters.pop(n, None)
+            stale = n < self.active_iter
+            if stale:
+                self.clobbers_avoided += 1
+        if stale:
+            # a newer iteration already owns the fabric; its own reconf will
+            # dark the circuits at the right moment
+            self.log(kind="action", act="down-skipped", iter=n,
+                     active_iter=self.active_iter)
+            return
         # flips take ~ms; run them on the timer thread so the listener never
         # blocks (a blocked listener smears rx latency onto queued datagrams)
         self.timer.schedule(time.monotonic_ns(),
@@ -374,68 +434,124 @@ class Controller:
         self.fab.set_circuits(set())
         self.log(kind="action", act="down", iter=n,
                  apply_ms=round((time.perf_counter() - t0) * 1e3, 3))
+        # Boundary reconcile, in the compute window's dead time: a silently
+        # ineffective apply desyncs the fabric's tc mirror and every later
+        # delta-apply skips the stuck pair (the 2026-07-28 wedge artifact).
+        # Repairing here bounds one bad flip to one step — and the logged
+        # drift lets analysis exclude exactly the poisoned iteration.
+        drift = self.fab.reconcile()
+        if drift:
+            self.log(kind="wedge", iter=n, drift=[list(p) for p in drift])
 
     # -- the reconfiguration cycle (lock held by callers) --
 
     def _schedule_cycle(self, n: int, it: dict, t_hat_ns: int,
-                        t_true_ns: int | None, eps_ms: float | None) -> None:
+                        t_true_ns: int | None, eps_ms: float | None,
+                        t_sub_ns: int | None = None) -> None:
         it["t_hat"] = t_hat_ns
+        it["up_acts"] = {}
+        self.active_iter = max(self.active_iter, n)
         now = time.monotonic_ns()
-        t_reconf = max(now, t_hat_ns - self.guard_ns - self.delta_r_ns)
+        t_sub = t_sub_ns or self.t_sub_ns
+        # per-round allotment: T_sub is pure transmission time, so the dark
+        # period and the slack s (early-error absorption at every boundary)
+        # get their own room — k·T_sub alone would cut a δ_r tail off every
+        # round even under the oracle (plan §11.3)
+        allot = t_sub + self.delta_r_ns + self.slack_ns
+        t_first = t_hat_ns - self.guard_ns - self.delta_r_ns
         self.log(kind="predict", iter=n, mode=self.pred.name, t_hat_ns=t_hat_ns,
                  t_true_ns=t_true_ns,
                  eps_ms=None if eps_ms is None else round(eps_ms, 3),
-                 late_ms=round((now - (t_hat_ns - self.guard_ns - self.delta_r_ns)) / MS, 3)
-                 if t_reconf == now else 0.0)
-        # cold netlink applies cost ~2.4 ms/flip vs ~1 ms warm (CPU idle-state
-        # / frequency ramp): re-assert the dark state shortly before the real
-        # sequence so the up-apply always runs on a warm path
-        t_warm = max(now, t_reconf - 25 * MS)
-        self.timer.schedule(t_warm, lambda tt, tf, n=n: self._fire_warm(n, tt, tf),
-                            tag=f"warm/{n}")
-        self.timer.schedule(t_reconf, lambda tt, tf, n=n, it=it: self._fire_reconf(n, it, tt, tf),
-                            tag=f"reconf/{n}")
+                 skew_ms=round(self.clock_skew_ns / MS, 3),
+                 t_sub_ns=t_sub, allot_ns=allot, subphases=len(self.schedule),
+                 late_ms=round((now - t_first) / MS, 3) if now > t_first else 0.0)
+        acts = []
+        for k, cfg_pairs in enumerate(self.schedule):
+            t_live_target = t_hat_ns - self.guard_ns + k * allot
+            # ξ (clock_skew_ns) offsets only the *scheduled* deadline — the
+            # fabric actuator's clock runs ξ off the job's. t_up (in
+            # _fire_reconf) derives from the actual reconf fire time, so it
+            # inherits the skew automatically; do not add ξ there too.
+            # t_live_target stays unskewed so live_err_ms measures the
+            # *induced* lateness/earliness against the unskewed target.
+            t_reconf = max(now, t_live_target - self.delta_r_ns + self.clock_skew_ns)
+            # cold netlink applies cost ~2.4 ms/flip vs ~1 ms warm (CPU
+            # idle-state / frequency ramp): touch the incoming config's pairs
+            # (state-neutral — they are at trickle; consecutive matchings are
+            # disjoint) shortly before, so the up-apply runs on a warm path
+            t_warm = max(now, t_reconf - 25 * MS)
+            acts.append(self.timer.schedule(
+                t_warm, lambda tt, tf, n=n, p=cfg_pairs: self._fire_warm(n, p, tt, tf),
+                tag=f"warm/{n}.{k}"))
+            acts.append(self.timer.schedule(
+                t_reconf,
+                lambda tt, tf, n=n, it=it, k=k, p=cfg_pairs, tl=t_live_target:
+                    self._fire_reconf(n, it, k, p, tl, tt, tf),
+                tag=f"reconf/{n}.{k}"))
+        self.pending[n] = acts
 
-    def _fire_warm(self, n: int, t_target: int, t_fire: int) -> None:
+    def _fire_warm(self, n: int, cfg_pairs: set, t_target: int, t_fire: int) -> None:
         t0 = time.perf_counter()
-        for src, dst in self.pairs:  # real netlink ops, but to the current state
-            self.fab.set_circuit(src, dst, up=False)
+        for src, dst in cfg_pairs:  # real netlink ops, but to the current state
+            if (src, dst) not in self.fab.circuits:
+                self.fab.set_circuit(src, dst, up=False)
         self.log(kind="action", act="warm", iter=n,
                  apply_ms=round((time.perf_counter() - t0) * 1e3, 3))
 
-    def _fire_reconf(self, n: int, it: dict, t_target: int, t_fire: int) -> None:
+    def _fire_reconf(self, n: int, it: dict, k: int, cfg_pairs: set,
+                     t_live_target: int, t_target: int, t_fire: int) -> None:
         self.wake_err_us.append((t_fire - t_target) / 1e3)
         t0 = time.perf_counter()
         self.fab.set_circuits(set())  # dark: crossbar in motion
         apply_ms = (time.perf_counter() - t0) * 1e3
-        self.log(kind="action", act="reconf", iter=n, t_target_ns=t_target,
+        self.log(kind="action", act="reconf", iter=n, k=k, t_target_ns=t_target,
                  wake_err_us=round((t_fire - t_target) / 1e3, 1),
                  apply_ms=round(apply_ms, 3))
         # the dark period is paid in full from the moment reconf actually ran;
         # pre-fire `up` by the learned apply duration so circuits are LIVE,
-        # not merely requested, when it ends
+        # not merely requested, when it ends. Clamped: if apply cost has grown
+        # past δ_r the dark period is unenforceable (C2 territory) — log it.
         t_up = t_fire + self.delta_r_ns - self.apply_comp_ns
-        it["up_act"] = self.timer.schedule(
-            t_up, lambda tt, tf, n=n, it=it: self._fire_up(n, it, tt, tf), tag=f"up/{n}")
+        if t_up < t_fire:
+            self.log(kind="error", err=f"apply_comp {self.apply_comp_ns / MS:.1f} ms "
+                     f"exceeds delta_r {self.delta_r_ns / MS:.1f} ms — dark period "
+                     "is not what we think it is (raise --delta-r-ms or batch flips)")
+            t_up = t_fire
+        with self.lock:
+            if n not in self.iters:
+                # the iteration completed (at trickle) between this reconf
+                # popping off the timer heap and now — scheduling its up would
+                # black out whichever iteration owns the fabric by then
+                self.log(kind="action", act="up-abandoned", iter=n, k=k)
+                return
+            it["up_acts"][k] = self.timer.schedule(
+                t_up,
+                lambda tt, tf, n=n, it=it, k=k, p=cfg_pairs, tl=t_live_target:
+                    self._fire_up(n, it, k, p, tl, tt, tf),
+                tag=f"up/{n}.{k}")
 
-    def _fire_up(self, n: int, it: dict, t_target: int, t_fire: int) -> None:
+    def _fire_up(self, n: int, it: dict, k: int, cfg_pairs: set,
+                 t_live_target: int, t_target: int, t_fire: int) -> None:
+        with self.lock:
+            if n not in self.iters:  # completed while we were on the heap
+                self.log(kind="action", act="up-skipped", iter=n, k=k)
+                return
         self.wake_err_us.append((t_fire - t_target) / 1e3)
         t0 = time.perf_counter()
-        self.fab.set_circuits(self.pairs)
+        self.fab.set_circuits(cfg_pairs)
         apply_ms = (time.perf_counter() - t0) * 1e3
         t_live = time.monotonic_ns()
         self.apply_ms.append(apply_ms)
         # EWMA the compensation toward measured reality
         self.apply_comp_ns = int(0.7 * self.apply_comp_ns + 0.3 * apply_ms * MS)
         with self.lock:
-            it["t_live"] = t_live
-            it["up_act"] = None
-            t_hat = it.get("t_hat")
-            if t_hat is not None:
-                self.live_err_ms.append((t_live - (t_hat - self.guard_ns)) / MS)
-            if "coll_start" in it:
+            if k == 0:
+                it["t_live"] = t_live
+            it["up_acts"][k] = None
+            self.live_err_ms.append((t_live - t_live_target) / MS)
+            if k == 0 and "coll_start" in it:
                 self.live_vs_true_ms.append((t_live - it["coll_start"]) / MS)
-        self.log(kind="action", act="up", iter=n, t_target_ns=t_target,
+        self.log(kind="action", act="up", iter=n, k=k, t_target_ns=t_target,
                  wake_err_us=round((t_fire - t_target) / 1e3, 1),
                  apply_ms=round(apply_ms, 3), t_live_ns=t_live)
 
@@ -448,6 +564,7 @@ class Controller:
             "apply_ms": stats_ms(self.apply_ms) if self.apply_ms else None,
             "live_err_ms": stats_ms(self.live_err_ms) if self.live_err_ms else None,
             "live_vs_coll_start_ms": stats_ms(self.live_vs_true_ms) if self.live_vs_true_ms else None,
+            "teardown_clobbers_avoided": self.clobbers_avoided,
         }
         self.log(kind="summary", **s)
         return s
@@ -501,6 +618,31 @@ def default_pairs(cfg: FabricConfig) -> set[tuple[int, int]]:
     return pairs
 
 
+def matchings(pods: list[list[int]]) -> list[set[tuple[int, int]]]:
+    """The workload's bipartite round-robin, duplicated here because
+    train_loop imports torch and cannot be imported host-side; B3 asserts
+    the two stay identical. Round k pairs small[i] <-> big[(i+k) % |big|],
+    both directions."""
+    assert len(pods) == 2, "matchings: exactly two pods supported"
+    small, big = sorted(pods, key=len)
+    return [{p for i, a in enumerate(small)
+             for b in [big[(i + k) % len(big)]] for p in ((a, b), (b, a))}
+            for k in range(len(big))]
+
+
+def assert_schedule_legal(schedule: list[set[tuple[int, int]]],
+                          max_circuits: int) -> None:
+    """The matchings are pre-computed; a violation here is a bug, not a
+    scheduling decision (--max-circuits is an assertion, not a scheduler)."""
+    for k, cfg_pairs in enumerate(schedule):
+        srcs = [s for s, _ in cfg_pairs]
+        dsts = [d for _, d in cfg_pairs]
+        assert len(set(srcs)) == len(srcs) and len(set(dsts)) == len(dsts), \
+            f"config {k} is not a legal crossbar: {sorted(cfg_pairs)}"
+        assert len(cfg_pairs) <= max_circuits, \
+            f"config {k} needs {len(cfg_pairs)} circuits > --max-circuits {max_circuits}"
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     if args.cpu:
         import os
@@ -514,29 +656,44 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         pred = Ewma(args.alpha)
 
+    cfg = FabricConfig.load(args.config)
     if args.pairs:
-        pairs = parse_pairs(args.pairs)
+        schedule = [parse_pairs(args.pairs)]
+    elif args.subphases == 1:
+        schedule = [default_pairs(cfg)]
     else:
-        pairs = default_pairs(FabricConfig.load(args.config))
+        schedule = matchings(cfg.pods)
+        assert args.subphases == len(schedule), \
+            f"--subphases {args.subphases}: only 1 or {len(schedule)} " \
+            f"(the bipartite round-robin length) are meaningful"
+    assert_schedule_legal(schedule, args.max_circuits)
     if args.dry_run:
         fab = DryFabric()
     else:
-        cfg = FabricConfig.load(args.config)
         fab = Fabric(cfg, VethMap.load(cfg.n_nodes))
 
-    ctrl = Controller(fab, pairs, delta_r_ns=int(args.delta_r_ms * MS),
+    ctrl = Controller(fab, schedule, delta_r_ns=int(args.delta_r_ms * MS),
                       guard_ns=int(args.guard_ms * MS), predictor=pred,
-                      ranks=args.ranks, log_path=Path(args.log))
-    ctrl.log(kind="start", mode=args.mode, pairs=sorted(pairs),
+                      ranks=args.ranks, log_path=Path(args.log),
+                      slack_ns=int(args.slack_ms * MS),
+                      t_sub_ns=int(args.t_sub_ms * MS),
+                      clock_skew_ns=int(args.clock_skew_ms * MS))
+    ctrl.log(kind="start", mode=args.mode,
+             schedule=[sorted(p) for p in schedule],
              delta_r_ms=args.delta_r_ms, guard_ms=args.guard_ms,
+             slack_ms=args.slack_ms, t_sub_ms=args.t_sub_ms,
+             clock_skew_ms=args.clock_skew_ms,
              sigma_ms=args.sigma_ms, bias_ms=args.bias_ms, dist=args.dist,
              seed=args.seed, alpha=args.alpha, ranks=args.ranks,
              dry_run=args.dry_run)
     ctrl.prime()
     ctrl.timer.start()
     listen(ctrl, args.port)
-    print(f"controller: mode={args.mode} pairs={sorted(pairs)} "
-          f"δ_r={args.delta_r_ms}ms g={args.guard_ms}ms — listening on :{args.port}")
+    skew_note = f" ξ={args.clock_skew_ms:+.1f}ms" if args.clock_skew_ms else ""
+    print(f"controller: mode={args.mode} {len(schedule)} configs "
+          f"× {len(ctrl.pairs)} circuits, δ_r={args.delta_r_ms}ms "
+          f"g={args.guard_ms}ms s={args.slack_ms}ms{skew_note} — "
+          f"listening on :{args.port}")
     try:
         ctrl.shutdown.wait()
     except KeyboardInterrupt:
@@ -587,9 +744,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dist", choices=["normal", "lognormal", "pareto"], default="normal")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--alpha", type=float, default=0.25, help="EWMA smoothing")
-    p.add_argument("--pairs", help="s:d,s:d,... (default: ring pod-boundary crossings)")
+    p.add_argument("--pairs", help="s:d,s:d,... — forces a single static config "
+                                   "(default: the --subphases schedule)")
+    p.add_argument("--subphases", type=int, default=4,
+                   help="circuit configurations per iteration: 4 = the "
+                        "bipartite round-robin matchings; 1 = old static set")
     p.add_argument("--delta-r-ms", type=float, default=10.0)
-    p.add_argument("--guard-ms", type=float, default=0.0)
+    p.add_argument("--guard-ms", type=float, default=0.0,
+                   help="whole-schedule guard g; negative = fire late on purpose")
+    p.add_argument("--slack-ms", type=float, default=10.0,
+                   help="per-boundary slack s (≈ apply p99): early-error "
+                        "absorption room in each round's allotment")
+    p.add_argument("--t-sub-ms", type=float, default=135.0,
+                   help="nominal sub-phase duration fallback when the sched "
+                        "datagram omits t_sub_ns")
+    p.add_argument("--clock-skew-ms", type=float, default=0.0,
+                   help="fabric-actuator clock offset ξ: scheduled warm/reconf "
+                        "deadlines fire ξ early (negative) or late (positive); "
+                        "reactive teardown is unaffected")
+    p.add_argument("--max-circuits", type=int, default=6,
+                   help="assertion (not a scheduler): no config may need more")
     p.add_argument("--ranks", type=int, default=7,
                    help="coll_end reports required before teardown")
     p.add_argument("--port", type=int, default=9700)

@@ -42,6 +42,10 @@ def main() -> int:
     ap.add_argument("--compute-ms", type=float, default=300.0)
     ap.add_argument("--jitter-ms", type=float, default=30.0, help="uniform ± on compute")
     ap.add_argument("--coll-ms", type=float, default=200.0)
+    ap.add_argument("--subphases", type=int, default=0,
+                    help="announce an S-round schedule in sched (0 = old protocol)")
+    ap.add_argument("--t-sub-ms", type=float, default=135.0,
+                    help="nominal sub-phase duration announced with --subphases")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-stop", action="store_true", help="leave the controller running")
     args = ap.parse_args()
@@ -59,7 +63,10 @@ def main() -> int:
         compute_ns = int((args.compute_ms + rng.uniform(-args.jitter_ms, args.jitter_ms)) * MS)
         t_coll = t0 + compute_ns
         send(ev="iter_start", iter=n, rank=0, t_ns=t0)
-        send(ev="sched", iter=n, rank=0, t_coll_ns=t_coll)  # ground truth for the oracle
+        sched = {"ev": "sched", "iter": n, "rank": 0, "t_coll_ns": t_coll}
+        if args.subphases:  # announce the whole schedule, as train_loop does
+            sched.update(subphases=args.subphases, t_sub_ns=int(args.t_sub_ms * MS))
+        send(**sched)  # ground truth for the oracle
         sleep_until(t_coll)
         send(ev="compute_end", iter=n, rank=0, t_ns=time.monotonic_ns())
         send(ev="coll_start", iter=n, rank=0, t_ns=time.monotonic_ns())

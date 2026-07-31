@@ -83,6 +83,47 @@ Error asymmetry is a result, not a bug: late prediction → ranks stall at
 trickle for ≈ ε + δ_r on the critical path; early prediction → idle
 circuits and torn-down predecessors.
 
+### The contended crossbar (Option A, 2026-07-28)
+
+The static circuit set above never contends: demand equals the crossbar,
+so a misprediction makes circuits *late* but never *wrong*, and the
+measured crossover sits at σ\* ≈ 9.2 s ≈ 15×T_coll — unreachable on the
+planned axis. The fix (Option A plan in the companion repo,
+2026-07-28-plan-option-a-multiplexed-crossbar.md) makes demand exceed the
+crossbar 4:1: the inter-pod phase becomes an **all-to-all decomposed into
+four bipartite round-robin matchings** — round k pairs small[i] with
+big[(i+k) mod 4], both directions, so 6 circuits serve all 24 inter-pod
+directed pairs, each exactly once. Each round is a legal crossbar
+(asserted at startup on both sides; tests T8–T10).
+
+The controller holds the same four configurations in order and walks them
+**open-loop from one prediction**: config k's circuits are live at
+t̂ − g + k·A with per-round allotment **A = T_sub + δ_r + s**, reconf
+(full dark, crossbar in motion) δ_r earlier. T_sub = payload/rate is pure
+transmission time; the slack s (default ≈ apply p99) gives each boundary
+early-error absorption room — without it the schedule cuts a δ_r tail off
+every round and even the oracle pays the ~R/r ≈ 40× trickle drain on the
+residual. s and g are different knobs: s is per-boundary (the TDM
+slot-guard analogue), g shifts the whole schedule and may be *negative*
+(the §11 serialization analysis predicts fire-late is optimal, since late
+errors self-heal at ~1× while early errors compound at ~40×/boundary).
+
+The workload (`--subphases 4 --subphase-mb 32 --coll-mb 0`) runs each
+round as `batch_isend_irecv` + synchronize, no barrier between rounds —
+rounds *stretch* (round k starts when k−1 finishes), which is what makes
+the early/late asymmetry physical. A `dist.barrier()` at iteration start
+replaces the removed all-reduce as the per-step rank re-sync (without it,
+per-rank t0 drifted 2.7 s in 12 iterations on the box and every schedule
+missed). `--subphases 1` on both sides reproduces the pre-Option-A static
+design exactly; the old σ=50/oracle/packet cells remain valid as the S=1
+degenerate point.
+
+Measured on-box (2026-07-28 smoke): the controller walks the four
+boundaries with sub-µs wake error and ~10 ms 6-pair applies. Since a 6-pair
+apply ≈ δ_r = 10 ms (C2), sweeps run with **δ_r = 25 ms** — still
+MEMS-faithful — giving an oracle floor ≈ 4·(T_sub + δ_r + s) ≈ 680 ms at
+32 MB.
+
 ## The headline figure
 
 - x: σ_ε, log scale ~0.5–200 ms; secondary axis σ_ε / T_coll (transfers to
@@ -94,6 +135,23 @@ circuits and torn-down predecessors.
   guard-band family (fire g early on purpose; envelope = guard-band sizing
   result — prediction-error guard bands as the ms-scale sibling of ISPCS's
   ns-scale TDM slot guards).
+
+**Normalisation, as of the Option A grid (2026-07-28).** Two rules that the
+first dry run of the analysis showed are not optional:
+
+- **The floor is per payload.** `excess` is measured against a floor cell at
+  the *same* `subphase_mb`. The T_sub family sweeps payload, and an 8 MB
+  cell's whole collective (135 ms) is shorter than the 32 MB floor (540 ms),
+  so a single global floor makes its excess negative. `analyze_cells.py`
+  keys floors on `subphase_mb`; `run_cells.grid_full` emits a floor *and* a
+  packet cell per family payload.
+- **The family axis is swept in units of T_sub**, σ = ratio · T_sub for
+  ratio ∈ {0.25, 0.5, 1, 2, 4}, because ε\* is predicted to scale with
+  T_sub: a fixed ms grid starts a factor ~3 above the crossover at 8 MB and
+  never brackets it. The paper figure then plots σ/T_sub against
+  excess/packet-arm-excess, so "beats packet switching" is exactly y < 1 for
+  every payload and the ε\* ≈ T_sub law is the claim that all curves cross
+  y = 1 at the same x.
 
 ## Workload (phase 1)
 

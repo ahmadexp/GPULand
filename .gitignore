@@ -1,5 +1,11 @@
 __pycache__/
 *.pyc
 *.egg-info/
-var/
+var/*
+!var/calibration/
+var/calibration/*
+!var/calibration/contention.json
+!var/calibration/flip.json
+!var/calibration/rates.json
+!var/calibration/timer.json
 .venv/

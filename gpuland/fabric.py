@@ -385,6 +385,78 @@ class Fabric:
         for src, dst in pairs - self.circuits:
             self.set_circuit(src, dst, up=True)
 
+    # -- reconciliation (boundary path, shell tc) --
+
+    # tc(8) prints "class htb 1:53 parent 1:1 leaf 53: prio 0 rate 40Mbit
+    # ceil 40Mbit ..." — units are SI and case varies across tc versions.
+    _CLASS_RE = re.compile(
+        r"class htb 1:([0-9a-f]+) .*?\brate ([\d.]+)([KMGkmg]?)bit", re.I)
+
+    def kernel_pair_state(self, dsts: set[int] | None = None
+                          ) -> dict[tuple[int, int], int]:
+        """(src, dst) -> pair-leaf rate in bit/s, read back from the kernel
+        rather than the mirror. Shell path only: this never runs hot."""
+        out: dict[tuple[int, int], int] = {}
+        units = {"": 1, "k": 10**3, "m": 10**6, "g": 10**9}
+        for d in sorted(dsts) if dsts is not None else range(self.cfg.n_nodes):
+            txt = self.shell.show(self.vmap.veth(d))
+            for m in self._CLASS_RE.finditer(txt):
+                src = int(m.group(1), 16) - PAIR_BASE
+                if 0 <= src < self.cfg.n_nodes:
+                    out[(src, d)] = int(
+                        float(m.group(2)) * units[m.group(3).lower()])
+        return out
+
+    def reconcile(self) -> list[tuple[int, int]]:
+        """Repair kernel/mirror drift on the pair leaves; returns the drifted
+        pairs. A delta-apply against `self.circuits` is only sound while the
+        mirror is true — one silently ineffective change (observed live
+        2026-07-28: the fabric-wedge artifact, a pair stuck at trickle for a
+        whole cell with benign ε) desyncs it permanently, because the delta
+        forever says "nothing to do." Reading the kernel back and re-applying
+        through shell tc (the netlink path is the suspect) bounds the blast
+        radius of any silent failure to a single step. Costs a handful of
+        tc forks — boundary-only, never the flip hot path."""
+        cfg = self.cfg
+        t0 = time.perf_counter()
+        # classify up/down against the geometric mean: robust to tc's SI
+        # rounding of both endpoint rates
+        mid = (cfg.port_rate * cfg.trickle_rate) ** 0.5
+        actual = {p for p, r in self.kernel_pair_state().items() if r > mid}
+        want = set(self.circuits)
+        drift = sorted(actual ^ want)
+        for src, dst in drift:
+            up = (src, dst) in want
+            rate = cfg.port_rate if up else cfg.trickle_rate
+            self.shell.change_class(self.vmap.veth(dst), PORT,
+                                    PAIR_BASE + src, rate, rate)
+        verified = True
+        if drift:
+            post = self.kernel_pair_state(dsts={d for _, d in drift})
+            verified = all(((s, d) in want) == (post.get((s, d), 0) > mid)
+                           for s, d in drift)
+            print(f"fabric: WEDGE repaired — kernel/mirror drift on {drift}"
+                  f"{'' if verified else ' (REPAIR UNVERIFIED)'}",
+                  file=sys.stderr)
+        self._event(op="reconcile", drift=[list(p) for p in drift],
+                    verified=verified,
+                    ms=round((time.perf_counter() - t0) * 1e3, 2))
+        return drift
+
+    def pin_inter(self) -> int:
+        """Every inter-pod pair leaf to full rate — physically impossible for
+        a real 6-port crossbar (24 circuits at once), which is exactly why it
+        is the measurement floor: the workload with no scheduling problem at
+        all. Build the circuit fabric first."""
+        n = 0
+        for d in range(self.cfg.n_nodes):
+            for s in range(self.cfg.n_nodes):
+                if s != d and not self.cfg.same_pod(s, d):
+                    self.set_circuit(s, d, up=True)
+                    n += 1
+        self._event(op="pin_inter", n_pairs=n)
+        return n
+
     # -- misc --
 
     def clear(self) -> None:
@@ -410,6 +482,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("build-packet", help="arm A: oversubscribed packet fabric")
     p.add_argument("--oversub", type=float, default=4.0)
     sub.add_parser("build-circuit", help="arm B: all pairs at trickle, no circuits")
+    sub.add_parser("pin-inter", help="floor: every inter-pod pair at full rate")
     for name in ("circuit-up", "circuit-down"):
         p = sub.add_parser(name)
         p.add_argument("src", type=int)
@@ -431,6 +504,9 @@ def main(argv: list[str] | None = None) -> int:
         fab.build_circuit()
         print(f"circuit fabric up: intra-pod static full rate, "
               f"inter-pod pairs dark at trickle {cfg.trickle_rate} bit/s")
+    elif args.cmd == "pin-inter":
+        n = fab.pin_inter()
+        print(f"floor fabric: {n} inter-pod pairs pinned at full rate")
     elif args.cmd in ("circuit-up", "circuit-down"):
         ms = fab.set_circuit(args.src, args.dst, up=args.cmd == "circuit-up")
         print(f"{args.cmd} {args.src}->{args.dst}: api {ms:.2f} ms")
