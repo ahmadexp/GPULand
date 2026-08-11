@@ -9,3 +9,4 @@ var/calibration/*
 !var/calibration/rates.json
 !var/calibration/timer.json
 .venv/
+.worktrees/
