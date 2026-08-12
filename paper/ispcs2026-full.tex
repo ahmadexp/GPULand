@@ -51,15 +51,16 @@ $1{:}1$. Early reconfiguration tears down paths mid-transfer and
 approaches the cost of never switching: a ${\sim}\pasym\times$ asymmetry
 in tolerance, the late side extrapolated at the measured slope.
 Tolerance to earliness equals the engineered idle slack at each circuit
-boundary, a constant across an $8\times$ range of slice durations;
+boundary, a constant across an $8\times$ range of slice durations
+(payload co-varying);
 workload jitter and prediction error measurably draw down the same
 margin, and injected clock-relative actuation error enters the identical
 budget, millisecond for millisecond. The design rules follow with
 measured exchange rates: predictors must err late, and slack sized to the
 error (${\approx}3\sigma$ under a Gaussian error model) extends the
 tolerable prediction error from $\sigma^{*}=\psigstar$~ms as-built to
-\sthreeSigOpt~ms, at a price of $N{-}1$~ms of step time per added ms of
-slack. Paired with our simulation campaign locating where circuits
+a modeled \sthreeSigOpt~ms, at a price of $N{-}1$~ms of step time per
+added ms of slack. Paired with our simulation campaign locating where circuits
 pay at all, on traffic both exposed on the critical path and contended,
 these measurements yield a method for deciding when a time-scheduled
 circuit fabric beats packet switching, derived from a deployment's own
