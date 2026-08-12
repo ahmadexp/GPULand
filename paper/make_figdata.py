@@ -197,11 +197,14 @@ def measured_penalty_macros(rows: list[dict], cf: list[dict]) -> dict[str, str]:
 PENALTY_CONFIG: list[tuple[str, str]] = [
     ("pcliffLo", "7"),        # cliff onset |eps| bracket, ms (lo)
     ("pcliffHi", "11"),       # cliff onset |eps| bracket, ms (hi)
-    ("platetol", "1722"),     # late-panel tolerated excess at plateau, ms
+    ("platetol", "1714"),     # late-panel tolerated excess at plateau, ms:
+                              #   ppacket - poracle = 2365 - 651 (LS refit of
+                              #   penalty_late.dat crosses at 1713.6; the old
+                              #   1722 used the early-side floor 643 by mistake)
     ("platemax", "891"),      # late-panel max characterised |eps|, ms
     ("plateslope", "1.00"),   # late-panel penalty slope (ms cost / ms late)
     ("platefit", "extrapolated"),
-    ("pasym", "159"),         # early:late asymmetry ratio at matched |eps|
+    ("pasym", "156"),         # early:late asymmetry: platetol/pcliffHi = 1714/11
     ("pslack", "10"),         # slack budget, ms (== \slack)
     ("pdeltar", "25"),        # delta_r reconfig guard, ms (== \deltar)
     ("peta", "83"),           # eta, cost-model efficiency term
