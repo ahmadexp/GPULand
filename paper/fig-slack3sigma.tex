@@ -1,0 +1,90 @@
+% The 3-sigma figure: slack covers the Gaussian left tail, so tolerance is
+% bought in units of sigma.  \input this after data/slack3.tex is loaded.
+% Panel (a): measured E[step] vs slack at sigma = 60 ms, U-curve with the
+% minimum near 3*sigma.  Panel (b): the win region in the (sigma, s) plane.
+% GENERATED DATA: data/slack3_*.dat + data/slack3.tex (paper/make_slack3.py).
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.56\columnwidth, height=4.1cm,
+  xmin=-12, xmax=430, ymin=0.45, ymax=14, ymode=log,
+  xlabel={slack $s$ (ms)}, ylabel={mean step all-to-all (s)},
+  xtick={0,100,200,300,400},
+  ytick={0.5,1,2,5,10}, yticklabels={0.5,1,2,5,10},
+  log ticks with fixed point,
+  grid=both, grid style={gray!18},
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+  every axis plot/.append style={thick},
+  clip mode=individual,
+]
+\addplot[cArmA, dashed, no marks, line width=0.9pt, domain=-12:430]
+  {\sthreePacket/1000};
+\addplot[gray, densely dotted, no marks, line width=0.8pt, domain=-12:430]
+  {(\sthreeTaxA + \sthreeTaxB*x)/1000};
+\draw[cPh, densely dashed, line width=0.7pt]
+  (axis cs:180,0.45) -- (axis cs:180,14);
+\addplot[cNormal, no marks, line width=0.9pt]
+  table[x=s, y=ecost_s] {data/slack3_model_60.dat};
+\addplot[cNormal, only marks, mark=*, mark size=1.6pt]
+  table[x=s, y=mean_s] {data/slack3_meas_60.dat};
+\node[font=\scriptsize, color=cPh, anchor=north west] at (axis cs:186,13.4)
+  {$s=3\sigma$};
+\node[font=\scriptsize, color=cArmA, anchor=south west] at (axis cs:186,2.42)
+  {packet};
+\node[font=\scriptsize, color=gray, anchor=north] at (axis cs:305,1.13)
+  {slack tax $T_{\mathrm{step}}(s)$};
+\node[font=\scriptsize, color=cNormal, anchor=west, align=left]
+  at (axis cs:62,8.3) {as built\\$s=10$};
+\node[font=\scriptsize, anchor=south west] at (axis cs:5,0.47)
+  {$\sigma=60$~ms};
+\end{axis}
+\begin{axis}[
+  xshift=0.56\columnwidth,
+  width=0.50\columnwidth, height=4.1cm,
+  xmin=0, xmax=265, ymin=-18, ymax=790,
+  xlabel={prediction error $\sigma$ (ms)}, ylabel={slack $s$ (ms)},
+  ylabel near ticks, ytick={0,200,400,600},
+  xtick={0,100,200},
+  grid=both, grid style={gray!18},
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+  every axis plot/.append style={thick},
+  clip mode=individual,
+]
+\addplot[draw=cNormal!45, fill=cNormal!12, line width=0.4pt]
+  table[x=sigma, y=s] {data/slack3_region.dat} -- cycle;
+\addplot[cNormal, densely dashed, no marks, line width=0.8pt]
+  table[x=sigma, y=sstar] {data/slack3_ridge.dat};
+\addplot[cNormal, only marks, mark=*, mark size=1.5pt]
+  table[x=sigma, y=s] {data/slack3_cells_win.dat};
+\addplot[cPh, only marks, mark=o, mark size=1.6pt, line width=0.8pt]
+  table[x=sigma, y=s] {data/slack3_cells_lose.dat};
+\node[font=\scriptsize, color=cNormal!70!black, anchor=center]
+  at (axis cs:62,470) {circuits win};
+\node[font=\scriptsize, color=cNormal, anchor=south, rotate=50]
+  at (axis cs:148,380) {$s^{*}\!\approx\!3\sigma$};
+\node[font=\scriptsize, color=cPh, anchor=west, align=left]
+  at (axis cs:8,712) {no slack wins:\\tax alone $>$ packet};
+\draw[cPh, ->, line width=0.5pt] (axis cs:158,712) -- (axis cs:228,718);
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{Slack buys tolerance in units of $\sigma$.} Collapse
+requires the error's left tail to beat the slack: under the Gaussian
+error model $P(\mathrm{collapse})=\Phi(-s/\sigma)$, so covering
+${\approx}3\sigma$ of tail suppresses it. Each ms of slack costs
+$N{-}1$ ms of step time (measured
+$T_{\mathrm{step}}=\sthreeTaxA+\sthreeTaxB\,s$ over \sthreeNOracle{}
+oracle conditions, $s\in[0,720]$~ms). \emph{(a)}~Measured mean step cost
+vs.\ $s$ at $\sigma=60$~ms (dots; \niters{} steps per cell, first
+\nwarmup{} discarded, seed-0 draws common across all $s$): the as-built $s=10$~ms loses to the packet
+fabric $3\times$ (\sthreeSixtyBuilt~s), while $s=3\sigma$ wins
+$2\times$ (\sthreeSixtyWin~s); the curve is Eq.~\eqref{eq:cost} built
+from measured pieces ($C_{\mathrm{eff}}=\sthreeCeff$~s). \emph{(b)}~The
+win region in the $(\sigma,s)$ plane, same model; dots are measured
+cells (filled: beat packet; open: lost). The optimal-slack ridge runs
+at $s^{*}/\sigma\in[\sthreeCoefLo,\sthreeCoefHi]$; past
+$\sigma^{*}_{\mathrm{opt}}=\sthreeSigOpt$~ms the region closes --- the
+slack tax alone exceeds the packet baseline at
+$s=\sthreeSTaxKill$~ms --- and no slack rescues circuits.}
+\label{fig:slack3sigma}
+\end{figure}

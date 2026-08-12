@@ -1,0 +1,208 @@
+% Key references for the ISPCS'26 abstract-only submission.
+% Entries below the marker are new since Archive/references.bib.
+% Titles/authors verified against sources 2026-07-28 (web sweep; see
+% lab-notes/2026-07-28-tail-research-related-work-wedge-artifact.md #C).
+% !! opus2026 camera-ready may retitle to "Photonic Rails in ML
+% !! Datacenters with Opus" -- re-check at camera-ready time.
+
+@standard{ieee1588,
+  author       = {{IEEE}},
+  title        = {{IEEE} Standard for a Precision Clock Synchronization
+                  Protocol for Networked Measurement and Control Systems},
+  organization = {IEEE},
+  number       = {1588-2019},
+  year         = {2020}
+}
+
+@misc{meta2022ptp,
+  author       = {Obleukhov, Oleg and Byagowi, Ahmad},
+  title        = {How {Precision Time Protocol} is being deployed at {Meta}},
+  howpublished = {Meta Engineering Blog},
+  year         = {2022}
+}
+
+@inproceedings{poutievski2022jupiter,
+  author    = {Poutievski, Leon and Mashayekhi, Omid and Ong, Joon and others},
+  title     = {Jupiter Evolving: Transforming {Google's} Datacenter Network via
+               Optical Circuit Switches and Software-Defined Networking},
+  booktitle = {Proc. ACM SIGCOMM},
+  year      = {2022}
+}
+
+@inproceedings{jouppi2023tpu,
+  author    = {Jouppi, Norman P. and Kurian, George and Li, Sheng and others},
+  title     = {{TPU} v4: An Optically Reconfigurable Supercomputer for Machine
+               Learning with Hardware Support for Embeddings},
+  booktitle = {Proc. ACM/IEEE ISCA},
+  year      = {2023}
+}
+
+@inproceedings{ballani2020sirius,
+  author    = {Ballani, Hitesh and Costa, Paolo and Behrendt, Raphael and others},
+  title     = {Sirius: A Flat Datacenter Network with Nanosecond Optical
+               Switching},
+  booktitle = {Proc. ACM SIGCOMM},
+  year      = {2020}
+}
+
+@inproceedings{cassini2024,
+  author    = {Rajasekaran, Sudarsanan and Ghobadi, Manya and Akella, Aditya},
+  title     = {{CASSINI}: Network-Aware Job Scheduling in Machine Learning
+               Clusters},
+  booktitle = {Proc. USENIX NSDI},
+  year      = {2024}
+}
+
+@inproceedings{stragglers2025,
+  author    = {Lin, Jinkun and others},
+  title     = {Understanding Stragglers in Large Model Training Using What-if
+               Analysis},
+  booktitle = {Proc. USENIX OSDI},
+  year      = {2025},
+  note      = {arXiv:2505.05713}
+}
+
+@misc{delta2026,
+  author = {Ye, Niangen and Liu, Jingya and Zhu, Guofu and Sun, Weiqiang and
+            Hu, Weisheng},
+  title  = {Beyond Traffic Matrix: {DELTA} -- A {DAG}-Aware {OCS} Logical
+            Topology Optimization for {AIDCs}},
+  howpublished = {arXiv:2603.28096},
+  year   = {2026}
+}
+
+% ---------------------------------------------------------------- new keys
+
+@misc{opus2026,
+  author       = {Ding, Eric and Lyu, Barry and Kataria, Bhaskar and
+                  Singh, Rachee},
+  title        = {{Opus}: Photonic Rail-Optimized Fabric in {ML} Datacenters},
+  howpublished = {arXiv:2602.12521},
+  year         = {2026},
+  note         = {to appear, ACM SIGCOMM 2026}
+}
+
+@misc{orchestrrl2026,
+  author       = {Tan, Zhenhua and Feng, Tianyu and Zhou, Yicheng and
+                  Jiang, Yijia and Zhu, Wenyu and Xu, Yang},
+  title        = {{OrchestrRL}: Dynamic Compute and Network Orchestration for
+                  Disaggregated {RL}},
+  howpublished = {arXiv:2601.01209},
+  year         = {2026}
+}
+
+@inproceedings{chronos2025,
+  author    = {Renganathan, Sundararajan and McKeown, Nick},
+  title     = {{Chronos}: Prescheduled Circuit Switching for {LLM} Training},
+  booktitle = {Proc. ACM NAIC Workshop (SIGCOMM '25)},
+  year      = {2025},
+  note      = {doi:10.1145/3748273.3749210}
+}
+
+@misc{ocpocs2026,
+  author       = {{Open Compute Project}},
+  title        = {Optical Circuit Switching for {AI} and Hyperscale
+                  Datacenters},
+  howpublished = {OCP White Paper},
+  year         = {2026}
+}
+
+@inproceedings{mixnet2025,
+  author    = {Liao, Xudong and Sun, Yijun and Tian, Han and Wan, Xinchen and
+               others},
+  title     = {{MixNet}: A Runtime Reconfigurable Optical-Electrical Fabric
+               for Distributed Mixture-of-Experts Training},
+  booktitle = {Proc. ACM SIGCOMM},
+  year      = {2025},
+  note      = {arXiv:2501.03905}
+}
+
+% title + authors verified against arXiv:2510.15596 on 2026-07-30
+@misc{prism2025,
+  author       = {Golden, Alicia and Kuchnik, Michael and Hsia, Samuel and
+                  DeVito, Zachary and Wei, Gu-Yeon and Brooks, David and
+                  Wu, Carole-Jean},
+  title        = {{PRISM}: Probabilistic Runtime Insights and Scalable
+                  Performance Modeling for Large-Scale Distributed Training},
+  howpublished = {arXiv:2510.15596},
+  year         = {2025}
+}
+
+% RETIRED 2026-07-30: the companion will not be published separately — its
+% material is folded into ispcs2026-full.tex as Sec. II. Kept only because
+% the 1-page fallback (ispcs2026.tex) cites it; if the 1-pager is ever
+% submitted, re-point this cite at the arXiv six-pager.
+@misc{companion2026,
+  author = {Munamala, Sahas and Byagowi, Ahmad},
+  title  = {Workload--Network Co-Design for {LLM} Training: A Multi-Fidelity
+            Methodology for Precision Time and Hybrid Packet/Circuit Fabrics},
+  howpublished = {Manuscript},
+  year   = {2026}
+}
+
+% --- added 2026-07-29 for the 6-page draft (ispcs2026-full.tex) ---
+
+@inproceedings{mellette2017rotornet,
+  author    = {Mellette, William M. and McGuinness, Rob and Roy, Arjun and
+               Forencich, Alex and Papen, George and Snoeren, Alex C. and
+               Porter, George},
+  title     = {{RotorNet}: A Scalable, Low-complexity, Optical Datacenter
+               Network},
+  booktitle = {ACM SIGCOMM},
+  year      = {2017}
+}
+
+@inproceedings{opera2020,
+  author    = {Mellette, William M. and Das, Rajdeep and Guo, Yibo and
+               McGuinness, Rob and Snoeren, Alex C. and Porter, George},
+  title     = {Expanding across time to deliver bandwidth efficiency and low
+               latency},
+  booktitle = {USENIX NSDI},
+  year      = {2020}
+}
+
+@standard{ieee8021qbv,
+  title        = {{IEEE} Standard for Local and Metropolitan Area Networks ---
+                  Bridges and Bridged Networks --- Amendment 25: Enhancements
+                  for Scheduled Traffic},
+  organization = {IEEE},
+  number       = {802.1Qbv-2015},
+  year         = {2016}
+}
+
+@inproceedings{astrasim2020,
+  author    = {Rashidi, Saeed and Sridharan, Srinivas and Srinivasan, Sudarshan
+               and Krishna, Tushar},
+  title     = {{ASTRA-SIM}: Enabling {SW/HW} Co-Design Exploration for
+               Distributed {DL} Training Platforms},
+  booktitle = {IEEE ISPASS},
+  year      = {2020}
+}
+
+@misc{chakra2023,
+  author       = {Sridharan, Srinivas and Heo, Taekyung and Feng, Louis and
+                  Wang, Zhaodong and Bergeron, Matt and Fu, Wenyin and
+                  Zheng, Shengbao and Coutinho, Brian and Rashidi, Saeed and
+                  Man, Changhai and Krishna, Tushar},
+  title        = {Chakra: Advancing Performance Benchmarking and Co-design
+                  using Standardized Execution Traces},
+  howpublished = {arXiv:2305.14516},
+  year         = {2023}
+}
+
+@inproceedings{hpcc2019,
+  author    = {Li, Yuliang and Miao, Rui and Liu, Hongqiang Harry and
+               Zhuang, Yan and Feng, Fei and Tang, Lingbo and Cao, Zheng and
+               Zhang, Ming and Kelly, Frank and Alizadeh, Mohammad and
+               Yu, Minlan},
+  title     = {{HPCC}: High Precision Congestion Control},
+  booktitle = {ACM SIGCOMM},
+  year      = {2019}
+}
+
+@misc{claude2026,
+  author       = {{Anthropic}},
+  title        = {Claude (Fable~5) large language model},
+  year         = {2026},
+  howpublished = {\url{https://www.anthropic.com/claude}}
+}

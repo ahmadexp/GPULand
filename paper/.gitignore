@@ -1,0 +1,8 @@
+*.aux
+*.log
+*.out
+*.pdf
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+ispcs2026-full.blg

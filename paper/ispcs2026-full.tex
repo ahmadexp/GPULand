@@ -1,0 +1,745 @@
+\documentclass[conference,a4paper,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepgfplotslibrary{groupplots}
+\usetikzlibrary{calc}
+\usepackage[hidelinks]{hyperref}
+\setlength{\textfloatsep}{4pt}
+\setlength{\abovecaptionskip}{3pt}
+
+\input{data/numbers}   % config/calibration constants ONLY — see header
+\input{data/penalty}   % MEASURED macros (make_figdata.py penalty)
+\input{data/slack3}    % MEASURED macros, 3-sigma U-curve (make_slack3.py)
+
+\definecolor{cNormal}{HTML}{0072B2}
+\definecolor{cArmA}{HTML}{009E73}
+\definecolor{cPh}{HTML}{B00020}
+
+
+\begin{document}
+
+\title{Prediction Error Budgets for Time-Scheduled\\
+Circuit Fabrics in Distributed AI Training}
+
+\author{\IEEEauthorblockN{Sahas Munamala}
+\IEEEauthorblockA{\textit{Time Appliances Project}\\
+sahas.munamala@ocproject.net}
+\and
+\IEEEauthorblockN{Ahmad Byagowi}
+\IEEEauthorblockA{\textit{Time Appliances Project}\\
+byagowi@turbalance.com}}
+
+\maketitle
+
+\begin{abstract}
+Time-scheduled circuit fabrics are deployed at datacenter scale and are
+now proposed inside AI training jobs, whose traffic repeats on a regular
+schedule. A circuit must be configured before the traffic that uses it,
+so an in-job schedule acts on a prediction of each collective's start,
+and prior work does not say how accurate that prediction must be. We
+measure the price of misprediction on a 7-GPU software circuit-scheduling
+emulator whose ranks share one kernel clock: clock-synchronization error
+is zero by construction, so every millisecond of degradation is
+attributable to the schedule. Late reconfiguration costs its lateness,
+$1{:}1$. Early reconfiguration tears down paths mid-transfer and
+approaches the cost of never switching, a ${\sim}\pasym\times$ asymmetry.
+Tolerance to earliness equals the engineered idle slack at each circuit
+boundary, a constant across an $8\times$ range of slice durations;
+workload jitter and prediction error measurably draw down the same
+margin, and injected clock-relative actuation error enters the identical
+budget, millisecond for millisecond. The design rules follow with
+measured exchange rates: predictors must err late, and slack sized to the
+error (${\approx}3\sigma$ under a Gaussian error model) extends the
+tolerable prediction error from $\sigma^{*}=\psigstar$~ms as-built to
+\sthreeSigOpt~ms, at a price of $N{-}1$~ms of step time per added ms of
+slack. Paired with our simulation campaign locating where circuits
+pay at all, on traffic both exposed on the critical path and contended,
+these measurements yield a method for deciding when a time-scheduled
+circuit fabric beats packet switching, derived from a deployment's own
+rates, reconfiguration cost, and measured error distribution.
+\end{abstract}
+
+\section{Introduction}
+
+Optical circuit switching has crossed from research to production at
+datacenter scale~\cite{poutievski2022jupiter,jouppi2023tpu}. AI training
+traffic, meanwhile, is unusually regular: every round repeats nearly the
+same collectives on nearly the same schedule~\cite{cassini2024}, which
+has made it tempting to push circuits inside a training job,
+reconfiguring as the job moves between parallelism phases. Whether that
+is worth doing turns on two separate questions, with two separate
+budgets.
+
+The first is a \textbf{capacity budget}: how much is there for a circuit to
+win? Job completion time responds only to communication that is
+\emph{exposed} on the critical path, and circuits only remove cost from
+exposed traffic that is also \emph{contended}. Both factors are set by the
+workload and operating point before the fabric is even chosen.
+Section~\ref{sec:capacity} summarizes our simulation campaign, which
+quantifies this budget as an exposed-communication envelope with a sharp
+knee and a class-selective congestion multiplier. Under its modeled
+operating conditions and steady-state synchronization performance, the
+campaign also finds the fabric's clock-synchronization requirements
+within reach of deployed precision time
+synchronization~\cite{ieee1588,meta2022ptp}. One level up the stack,
+though, a new bottleneck appears: prediction, not synchronization, is
+the binding timing term.
+
+The second is a \textbf{timing budget}, and no prior work prices it.
+Circuit paths must be configured before the traffic that uses them, so a
+fabric scheduled inside a job acts on a prediction of when the next
+collective starts. Precision synchronization makes the fabric's deadline
+meetable to sub-microsecond accuracy; nothing makes the prediction
+accurate, and prior work never says how accurate it must be
+(Section~\ref{sec:related}). Sections~\ref{sec:testbed}--\ref{sec:rules}
+measure that budget on a 7-GPU software circuit-scheduling emulator in
+which all ranks share one kernel clock, so clock-synchronization error is
+zero by construction and every millisecond of degradation is attributable
+to prediction.
+
+The penalty we measure is sharply asymmetric: reconfiguring late costs $1{:}1$,
+while earliness beyond a small engineered tolerance tears paths down
+mid-transfer. That margin is the idle slack the schedule deliberately
+leaves at each circuit boundary, and it is the common budget
+from which prediction error, workload jitter, and injected clock-relative
+actuation error are all paid (Sections~\ref{sec:budget},
+\ref{sec:skew}). Its measured exchange rates become the design rules of
+Sections~\ref{sec:rules} and \ref{sec:boundary}: err late, size the slack
+to the error, and fall back when no affordable slack covers it.
+Each rule carries a measured price, and Section~\ref{sec:boundary}
+assembles them into a boundary any deployment can compute from its own
+rates and its own measured error.
+
+\section{Context: When Circuits Pay at All}
+\label{sec:capacity}
+
+Circuit switching pays only on contended traffic, and only on the
+contended traffic that is not hidden behind compute. Our simulation
+campaign maps that regime. It synthesizes Llama-3 8B training as a Chakra execution
+trace~\cite{chakra2023} (symbolic generator validated to 0.23\%
+communication-volume error against a 128-GPU H100 run), computes exposed
+communication analytically (cross-validated against a trace-driven
+simulator~\cite{astrasim2020} to 0.3\%), and measures congestion at
+packet level in ns-3 with HPCC~\cite{hpcc2019}, reporting circuit and
+packet fabrics as overhead above a common compute-plus-latency floor.
+
+First, \emph{most communication is hidden}. At 400~Gbps inter-node
+bandwidth the job overlaps 96.9\% of its communication with compute,
+exposing 1.2~ms of a 436.9~ms step. That 1.2~ms is all any network
+optimization can recover at that operating point. Exposed communication
+stays below 1.2\% of the step above 100~Gbps and grows super-linearly
+below 50~Gbps (Fig.~\ref{fig:envelope}); the knee bounds the
+opportunity. Second, \emph{congestion is class-selective}. Data-parallel
+all-reduce, though congested $2.4$--$2.7\times$ per-flow on an 8:1
+thin-Clos spine, hides behind backward compute and costs only 1--3\% of
+step time. Circuits spent on it are wasted. Pipeline cross-stage sends
+sit exposed on the critical path and congest along exactly the axes that
+grow in practice: $4.13\times$ at 4:1 oversubscription to $5.63\times$
+at 8:1 (max $8.67\times$), and $3.9\times$ at DP=4 to $15.2\times$ at
+DP=16 on a fixed spine. The measured circuit win tracks the operating
+point: $+1.0\%$ of step time at DP=4, $+3.8\%$ at DP=8, growing as the
+operating point degrades. Circuits pay only on traffic that is both
+exposed and contended. Everything below assumes such a regime.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[
+  width=\columnwidth, height=3.6cm,
+  xlabel={Inter-node fabric bandwidth (Gbps)},
+  ylabel={Step overhead (\%)},
+  xmin=0, xmax=420, ymin=0.1, ymax=300,
+  xtick={25,50,100,200,400},
+  grid=both, grid style={gray!20},
+  mark size=1.6pt, thick,
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+]
+\addplot[cNormal,mark=*] coordinates {
+  (400,0.28) (200,0.56) (100,1.18) (50,7.27) (25,78.74) (12,221.69)
+};
+\draw[dashed,gray] (axis cs:75,0.1) -- (axis cs:75,300);
+\node[font=\scriptsize,gray,rotate=90,anchor=south] at (axis cs:75,3) {knee};
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{Exposed-communication envelope, Llama-3 8B (DP=16). Above
+${\sim}100$~Gbps the network hides behind compute; below ${\sim}50$~Gbps
+exposed communication dominates the step. The envelope caps what \emph{any}
+fabric improvement can win.}
+\label{fig:envelope}
+\end{figure}
+
+\label{sec:solved}
+The same campaign prices the fabric's synchronization requirements under
+its modeled, steady-state conditions. Simulated clock skew leaves mean and
+P99 step time unchanged up to $\sigma\approx10~\mu$s against a 437~ms
+step (divergence only at $\sigma\ge1$~ms), and pipeline-phase boundaries
+leave 100~ms--5~s of setup slack, hiding circuit setup times to
+${\sim}27$~ms. One modeled requirement does press toward the sharp end of
+precision time: sub-collective TDM at $100~\mu$s slots was sized with a
+10~ns guard band (collision probability ${\sim}10^{-12}$), a regime for
+hardware-timestamped synchronization, not commodity software
+PTP (IEEE 1588)~\cite{ieee1588,meta2022ptp}. These are steady-state figures;
+transients, holdover, and servo excursions are not simulated. But for
+the millisecond-scale scheduling this paper studies, the margins support
+a narrower claim, and Section~\ref{sec:skew} tests it directly: realized
+clock error is orders of magnitude below the prediction error the
+schedule must survive.
+
+Note also why prediction cannot be engineered away. The setup windows
+above are invisible because they sit at parallelism-phase boundaries,
+where pipeline bubbles pay for them. But circuit ports are scarce. They
+pay for themselves through \emph{temporal reuse}: reconfiguring within a
+collective, so that a handful of ports serves many demands. There, no
+idle window hides the reconfiguration. The fabric must commit $\delta_r$
+before the traffic arrives, on an open-loop prediction of when that is.
+Triggering reactively avoids the prediction, and gives up the reuse with
+it. Agreeing on when to reconfigure is a synchronization problem, and it
+has deployed solutions. Knowing when the traffic will arrive is a
+prediction problem, and it has none. The rest of this paper measures
+what that prediction must deliver.
+
+\section{Related Work}
+\label{sec:related}
+
+Existing in-job circuit systems engineer around prediction error rather
+than quantify its budget. Opus~\cite{opus2026} profiles a few
+iterations, assumes iteration-to-iteration determinism, and provisions
+reactively on completion events, forfeiting the mid-collective port
+reuse of Section~\ref{sec:solved}. MixNet~\cite{mixnet2025} predicts
+only the first forward-pass all-to-all, or blocks while reconfiguring.
+OrchestrRL~\cite{orchestrrl2026} commits only when an estimated idle
+window can hide reconfiguration. DELTA~\cite{delta2026} optimizes
+against a given computation--communication DAG. Chronos~\cite{chronos2025}
+preschedules from training code while conceding that straggler tolerance
+``requires more study.'' Yet the timeline these systems rely on moves:
+stragglers make 42.5\% of measured production jobs at least 10\%
+slower~\cite{stragglers2025}, and MoE traffic demand emerges only after
+gating~\cite{ocpocs2026}. The oblivious line, RotorNet~\cite{mellette2017rotornet}
+and Opera~\cite{opera2020}, avoids prediction entirely by rotating fixed
+matchings and paying a bandwidth and latency tax instead. Our
+$\sigma^{*}$ is the bar a demand-aware fabric must clear to justify
+itself over that option.
+
+The guard-band lineage is this community's own.
+Sirius~\cite{ballani2020sirius} sizes a 3.84~ns guard against clock error
+in a nanosecond-granularity OCS; TSN's 802.1Qbv~\cite{ieee8021qbv} sizes
+scheduled-window guards against microsecond clock error. The slack we
+measure below is the same design object one layer up the stack, sized
+not against clock error but against prediction error, six orders of
+magnitude larger. Prior work treats guard time purely as overhead to
+minimize. We measure its benefit, error absorption, and price both
+sides of the exchange. CASSINI~\cite{cassini2024} establishes the
+supply side: ML traffic is predictable enough to phase-offset jobs from
+a few profiled iterations. No prior work scores that predictability
+against a fabric's measured tolerance curve, which is the demand side
+this paper supplies. PRISM~\cite{prism2025} measures per-kernel duration
+variance at production scale, the noise our predictor must survive, but
+has no network model; we measure what that noise does to a network that
+has committed to a schedule.
+
+\section{Testbed: A Circuit-Scheduling Emulator with Zero Synchronization Error}
+\label{sec:testbed}
+
+\subsection{Data plane}
+Seven T4 GPUs on one host emulate a 7-node cluster: one container per GPU,
+NCCL over its TCP socket transport on host veth pairs, \texttt{tc}/HTB
+classes as switch ports. A
+circuit grants a pair the full \ratemb~MB/s; a pair without one runs at
+trickle rate (\trickle~MB/s, $\drainx\times$ slower), not cut off,
+mirroring optical designs that keep a low-rate path alive so transport
+survives reconfiguration. Moving the crossbar costs $\delta_r=\pdeltar$~ms
+of dark time, during which all pairs are at trickle, as in a real OCS. The
+emulated cluster is two pods (3+4); each training step ends in an
+inter-pod all-to-all needing 24 circuits against the crossbar's six, so
+the collective runs as $N=\nsub$ rounds of bipartite matchings,
+\tsub~ms of transfer each at the default \payload~MB payload. There is
+no optical hardware in the loop. The emulator reproduces the
+\emph{scheduling contract} of an OCS: dark time, full-rate grants, a
+low-rate fallback. Transport behavior, in particular recovery after a
+stranding, is that of TCP on a software host, and
+Section~\ref{sec:cascade} prices that choice.
+
+Crucially, all containers share the host kernel clock. There is no PTP
+residual, no NIC timestamp error, no OS clock discipline in the loop.
+Clock-synchronization error is zero by construction, and every
+millisecond of measured degradation belongs to the prediction.
+Section~\ref{sec:skew} then re-introduces clock error deliberately, as
+an injected, known quantity.
+
+\subsection{Controller}
+A host daemon walks the four circuit configurations \emph{open-loop} from
+a single predicted start $\hat t$: configuration $k$ goes dark (crossbar
+in motion) at $\hat t - g + kA - \delta_r$ and live at $\hat t - g + kA$,
+with per-round allotment $A = T_{\mathrm{sub}} + \delta_r + s$. The
+whole-schedule guard $g$ (default 0; $g<0$ fires deliberately late,
+Section~\ref{sec:rules}) shifts every deadline together; the slack $s$
+(default \pslack~ms) is idle margin deliberately left at every boundary.
+The prediction is corrupted with known error:
+$\hat t = t_{\mathrm{true}} + \varepsilon$, with $\varepsilon$ either
+deterministic (bias cells) or drawn per step from a standardized
+distribution at scale $\sigma$ (corrupted cells). Timer wake error is
+$\ll100~\mu$s and the controller pre-fires flips by its learned apply
+duration, so circuits are live, not merely requested, at the scheduled
+instant. The baseline arm runs the same workload on a
+\oversub:1 oversubscribed packet spine.
+
+\subsection{Instrument}
+The controller is open-loop, so the drawn $\varepsilon$ fully determines
+the schedule error applied to a step; we therefore measure the penalty
+function $P(\varepsilon)$ directly by joining each step's logged
+$\varepsilon$ to its measured all-to-all duration, pooling steps across
+cells (\niters{} steps per cell, first \nwarmup{} discarded as warmup).
+Two pools appear below. Fig.~\ref{fig:penalty} draws on the most
+tightly curated one (\pnsteps{} steps over \pncells{} cells at the
+\payload~MB reference payload); the per-family analysis of
+Table~\ref{tab:cliff} widens to every non-aborted cell of each family
+(1509 steps) under the same cascade filter
+(Section~\ref{sec:cascade}). The filter is deterministic and stated in
+full: a collapsed step whose own drawn $\varepsilon$ lies inside the
+benign zone ($\varepsilon > -s$) cannot have been collapsed by its own
+prediction error, so it is attributed to cascade, excluded from
+$P(\varepsilon)$, and reported separately. The main sweep runs three
+seeds per cell. The slack and clock-skew cells (Sections~\ref{sec:cliff},
+\ref{sec:skew}) are single-seed with common draws across conditions,
+which isolates the varied knob but leaves their uncertainties per-step
+rather than per-run; and steps within a run are not independent, because
+cascades couple them (Section~\ref{sec:cascade}). We therefore read
+those cells for cliff locations and mechanisms, not tail probabilities,
+and flag seed-level replication as ongoing work. Cell-level statistics
+over a common-random-number $\sigma$ axis are unreliable for a bimodal
+response (a lesson we learned by measurement), so the per-step join is
+the primary instrument throughout.
+Reference points at \payload~MB: pinned-circuit
+floor \pfloor~ms, oracle (perfect prediction, reconfiguring) \poracle~ms,
+packet baseline \ppacket~ms, all-trickle ceiling \pceil~s.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=2 by 1, horizontal sep=5pt,
+               y descriptions at=edge left},
+  width=0.585\columnwidth, height=3.1cm,
+  xmode=log, ymode=log,
+  xmin=3.2, xmax=2600, ymin=0.5, ymax=30,
+  ytick={0.5,1,2,5,10,20}, yticklabels={$0.5$,$1$,$2$,$5$,$10$,$20$},
+  xtick={10,100,1000}, xticklabels={10,100,1000},
+  log ticks with fixed point,
+  grid=both, grid style={gray!18},
+  every axis plot/.append style={thick, mark size=1.3pt},
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+]
+\nextgroupplot[x dir=reverse,
+  xlabel={\textbf{early} by (ms)}, ylabel={time in the all-to-all (s)}]
+\addplot[cArmA, dashed, no marks, line width=0.9pt, domain=3.2:2600]
+  {\ppacket/1000};
+\addplot[gray, densely dotted, no marks, line width=0.8pt, domain=3.2:2600]
+  {\poracle/1000};
+\draw[cPh, densely dashed, line width=0.7pt]
+  (axis cs:\pslack,0.5) -- (axis cs:\pslack,30);
+\addplot[cNormal, mark=*]
+  table[x=abseps, y expr=\thisrow{coll_ms}/1000] {data/penalty_early.dat};
+\node[font=\scriptsize, color=cPh, anchor=north] at (axis cs:10,27)
+  {slack $s$};
+\node[font=\scriptsize, color=cArmA, anchor=south west] at (axis cs:2500,2.45)
+  {packet fabric};
+\node[font=\scriptsize, color=gray, anchor=south] at (axis cs:230,0.70)
+  {perfect prediction};
+\nextgroupplot[xlabel={\textbf{late} by (ms)}]
+\addplot[cArmA, dashed, no marks, line width=0.9pt, domain=3.2:2600]
+  {\ppacket/1000};
+\addplot[gray, densely dotted, no marks, line width=0.8pt, domain=3.2:2600]
+  {\poracle/1000};
+\addplot[cNormal, mark=*]
+  table[x=abseps, y expr=\thisrow{coll_ms}/1000] {data/penalty_late.dat};
+\addplot[cNormal, densely dotted, no marks, line width=0.7pt, domain=40:2600]
+  {(\poracle+x)/1000};
+\node[font=\scriptsize, color=cNormal, anchor=south, rotate=30]
+  at (axis cs:1150,1.95) {$1{:}1$};
+\node[font=\scriptsize, anchor=north east, align=right]
+  at (axis cs:2500,26) {\textbf{never}\\\textbf{collapses}};
+\end{groupplot}
+\end{tikzpicture}
+\caption{\textbf{Switching early is not like switching late.} Median cost
+of a step's all-to-all vs.\ the predicted-start miss (\pnsteps{} steps,
+\pncells{} cells). The red dashed line is the slack $s=\pslack$~ms of
+engineered idle margin at every circuit boundary, the only budget an
+early error can draw on. Late errors are absorbed at \plateslope$\times$
+the lateness; early errors beyond the slack tear paths down mid-transfer,
+stranding data on \drainx$\times$ slower paths, collapsing toward
+\pceil~s. Tolerance: $\approx$\pcliffHi~ms early,
+$\approx$\platetol~ms late.}
+\label{fig:penalty}
+\end{figure}
+
+\section{The Timing Budget: The Measured Price of Misprediction}
+\label{sec:budget}
+
+\subsection{The penalty is a step plus a ramp, ${\sim}\pasym\times$ asymmetric}
+Fig.~\ref{fig:penalty} is the paper's central measurement. On the late
+side the penalty is linear at slope \plateslope: a reconfiguration $\varepsilon$
+late merely adds $\varepsilon$, because the previous configuration keeps
+carrying traffic (at trickle) until the flip. The circuit fabric stays
+faster than the packet baseline out to $\varepsilon\approx+\platetol$~ms,
+more than twelve round durations (linearity measured to
+$+\platemax$~ms; the crossing itself is \platefit{} at the fitted
+slope). On the early side there is a free zone of barely \pcliffHi~ms,
+then a cliff. An early flip tears down circuits mid-transfer. The
+in-flight remainder strands at \drainx$\times$ lower rate, and the step
+collapses toward the \pceil~s all-trickle ceiling: the cost of never
+switching at all. Across steps it costs even more, because a torn-down
+transfer also re-pays the transport layer's recovery on later iterations
+(Section~\ref{sec:cascade}). Late tolerance ${\approx}\platetol$~ms
+against early tolerance ${\approx}\pcliffHi$~ms is a
+${\sim}\pasym\times$ asymmetry. It is the central design constraint for
+scheduling circuits inside a training job.
+
+\subsection{The cliff is the slack, an engineered constant}
+\label{sec:cliff}
+What sets the early tolerance? Not the round duration. Sweeping the slice
+across an $8\times$ range (Table~\ref{tab:cliff}) moves the cliff not at
+all: every family brackets it in the same $[-12,-9)$~ms bin, against an
+engineered slack of $s=\pslack$~ms that was constant across the sweep.
+Tolerance to early error is not a fraction of the schedule's granularity;
+it is the absolute idle margin left at each boundary.
+
+The main sweep never varied $s$, so this is correlation. A dedicated
+slack sweep closes the gap: $s\in\{0,10,25,50\}$~ms with common error
+draws across conditions. With $s=0$, a perfect predictor collapses on
+10 of 18 steps. Round-duration jitter alone draws down the same margin.
+And the cliff tracks $s$ $1{:}1$: a bias of $-3$~ms is fatal at $s=0$
+while $-5$~ms is free at $s=\pslack$~ms, and at $s=50$~ms a $-35$~ms
+bias is benign (735~ms) while $-70$~ms collapses (11.8~s). Measured
+oracle step times track the allotment model
+$T_{\mathrm{step}} = N\,T_{\mathrm{sub}} + (N{-}1)(\delta_r+s)$
+throughout; extended to nine conditions spanning $s\in[0,720]$~ms in
+Section~\ref{sec:rules}, the fit is $\sthreeTaxA+\sthreeTaxB\,s$~ms.
+Each added millisecond of slack costs $N{-}1=\pslackprice$~ms of step
+time. The last round pays neither $\delta_r$ nor $s$, because nothing
+preempts it.
+
+\begin{table}[t]
+\caption{The early cliff does not move with slice duration. Per-family
+penalty curves, cascade-filtered (Sec.~\ref{sec:cascade}) per-step join.}
+\label{tab:cliff}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrc@{}}
+\toprule
+\textbf{Family} & $T_{\mathrm{sub}}$ (ms) & \textbf{Payload} &
+\textbf{Steps} & \textbf{Cliff bracket (ms)} \\
+\midrule
+t8   & 33.7  & 8 MB  & 268 & $[-12,-9)$ \\
+t16  & 67.5  & 16 MB & 254 & $[-12,-9)$ \\
+base & 134.9 & 32 MB & 722 & $[-12,-9)$ \\
+t64  & 269.8 & 64 MB & 265 & $[-12,-9)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This is the guard band of Section~\ref{sec:related}, one layer further
+up the stack: the same object Sirius and 802.1Qbv size against clock
+error, sized here against an error six orders larger and bought at the
+same kind of price
+(Section~\ref{sec:rules}).
+
+\subsection{The ceiling is the drain rate}
+The collapse magnitude is set by stranding physics: the deep-early
+penalty is the payload drained at trickle rate, and it scales exactly
+linearly with payload. Measured medians are 4.15/8.21/16.29/32.48~s at
+8/16/32/64~MB, $2.00\times$ per doubling. Payload and round duration
+co-vary in this grid (the rate is fixed), so it is the exact fit to the
+drain model, not the sweep design, that attributes the ceiling to
+payload$/r$. Note the cliff of Table~\ref{tab:cliff} scaled with
+neither. This is the right place to separate the claim into its three
+layers. The stranding is \emph{architectural}: any fabric that tears
+down a path mid-transfer leaves the remainder on whatever fallback
+exists. The magnitude, tens of seconds here, is this emulator's:
+payload draining over a \trickle~MB/s TCP fallback, with the
+multi-iteration recovery of Section~\ref{sec:cascade} being TCP
+congestion-window dynamics that an RDMA transport would replace with
+its own. The shape of $P(\varepsilon)$ (free zone, cliff at $s$,
+$1{:}1$ late ramp) is the candidate invariant. Restate it in any
+deployment's own full-to-fallback ratio ($R/r\approx\drainx$ here), and
+verify it on hardware.
+
+\subsection{Jitter and prediction draw on one budget}
+\label{sec:cascade}
+The sweep also measured a failure mode we did not design. In control
+cells with $\varepsilon\equiv0$, steps occasionally collapse anyway: a
+round overruns its allotment (the measured margin is a few ms in the
+worst case), the open-loop schedule reconfigures on time regardless, and
+the overrun remainder strands at trickle. Now the next round starts
+late into its own window, and the failure cascades down the step. The
+cascade leaves a signature: a fast final round, since nothing preempts
+the last configuration. Fleet-wide, that signature marks 926 of the
+sweep's 1029 collapsed steps (90\%), whatever first consumed the
+margin, prediction error or jitter. Truncation is not a rare corner of
+collapse. It is the mechanism. The recovery is not
+instantaneous either: transport congestion windows collapse onto the
+trickle path and re-ramp over several subsequent iterations, so the cost
+of one stranding event exceeds one step.
+
+This is the same physics as Fig.~\ref{fig:penalty}'s cliff, reached by a
+different trigger, and it sharpens the paper's central object: $s$ is not
+a prediction-error budget, it is \emph{the} timing budget. With the sign
+convention $\hat t = t_{\mathrm{true}} + \varepsilon$ (so
+$\varepsilon<0$ fires the schedule early), a step collapses when
+\begin{equation}
+\max(-\varepsilon_{\mathrm{pred}},\,0) \;+\; J_{\mathrm{overrun}} \;>\; s,
+\label{eq:budget}
+\end{equation}
+where $J_{\mathrm{overrun}}\ge0$ is the round's overrun of its allotment;
+Section~\ref{sec:skew} tests whether clock error enters the same
+inequality as $\varepsilon_{\mathrm{pred}}+\varepsilon_{\mathrm{clock}}$.
+
+\section{Design Rules, With Exchange Rates}
+\label{sec:rules}
+
+\subsection{Err late}
+The asymmetry makes a predictor's first duty never being early. A
+millisecond of lateness costs a millisecond. A millisecond of earliness
+beyond $s$ costs payload$/r$. A deliberate late bias (guard $g<0$)
+shifts the whole error distribution onto the benign side at a cost of
+$1\cdot|g|$ per step. Guard cells at $\sigma=400$~ms confirm the
+mechanism is real and monotone: median step 13.9~s at $g=-50$~ms
+against 16.2~s at $g=+50$~ms. They also show its limit, because
+$\pm50$~ms cannot rescue $\sigma=400$~ms. Guard relocates error; it
+does not absorb it.
+
+\subsection{Size the slack to the error: $s^{*}\approx3\sigma$}
+\input{fig-slack3sigma}
+Slack absorbs error at a measured, linear price: across nine oracle
+conditions spanning $s\in[0,720]$~ms, a $72\times$ range, step time
+fits $T_{\mathrm{step}} = \sthreeTaxA + \sthreeTaxB\,s$~ms, the allotment
+model's $N{-}1$ tax (Section~\ref{sec:cliff}). Collapse, meanwhile,
+requires the error's left tail to beat the slack, so expected step cost
+under Gaussian error is
+\begin{equation}
+E[\mathrm{cost}](s,\sigma) \approx T_{\mathrm{step}}(s)
+ + \Phi\!\left(-s/\sigma\right)\,\bigl(C - T_{\mathrm{step}}(s)\bigr)
+ + \tfrac{\sigma}{\sqrt{2\pi}},
+\label{eq:cost}
+\end{equation}
+with $C$ the stranding cost. Fig.~\ref{fig:slack3sigma}(a) measures the
+resulting U-curve directly at $\sigma=60$~ms, sweeping $s$ with common
+error draws so every difference is attributable to $s$: the as-built
+$s=\pslack$~ms loses to the packet fabric $3\times$
+(\sthreeSixtyBuilt~s), while $s=3\sigma$ wins $2\times$
+(\sthreeSixtyWin~s). That is a $6.5\times$ swing on the same fabric
+under the same error, bought with half a second of idle margin per
+step. Every cell sized $s=3\sigma$, at every $\sigma$ tested
+(30--240~ms), completed with zero stranding; the draws that sat exactly
+at the $s/\sigma$ threshold collapsed or survived according to that
+step's round-overrun jitter, Eq.~\eqref{eq:budget} in action. The
+regret of mis-sizing is as asymmetric as the penalty itself: at
+$\sigma=10$~ms, halving the optimal slack ($s^{*}=\psopt$~ms)
+multiplies expected cost $\pregretunder\times$, while doubling it adds
+\pregretover\%. When in doubt, oversize. We are precise about the
+status of ``$3\sigma$''. It is the Gaussian-model readout of the
+measured U-curve, the optimum of Eq.~\eqref{eq:cost}: a sizing
+heuristic, not an empirically verified tail bound. Zero strandings
+across the ${\sim}18$ evaluated steps of a cell bounds that cell's
+collapse rate only loosely; the Gaussian $3\sigma$ tail itself
+($1.3\times10^{-3}$) would take thousands of independent draws to
+verify, and real predictors will have heavier, autocorrelated tails
+than the injected Gaussian. The operational rule is to size $s$ from
+the measured error distribution's left tail. $3\sigma$ is the Gaussian
+special case.
+
+Fig.~\ref{fig:slack3sigma}(b) assembles the design space. At the
+as-built $s=\pslack$~ms the fabric beats packet switching only up to
+$\sigma^{*}=\psigstar$~ms of Gaussian error (the U-curve experiment's
+own stranding-cost estimator puts the same bar at \sthreeSigBuilt~ms;
+the spread is the estimator, not the physics). Sizing $s$ to the error
+holds the win out to $\sigma^{*}_{\mathrm{opt}}=\sthreeSigOpt$~ms, the
+noisiest prediction any slack can rescue, a ${\sim}30\times$ extension.
+The optimal ridge runs at $s^{*}/\sigma \in
+[\sthreeCoefLo,\sthreeCoefHi]$: ${\approx}3$ at small $\sigma$,
+drifting down as the late-side and tax terms grow. This is why the
+$3\sigma$ rule of thumb overshoots at large $\sigma$. At
+$\sigma=240$~ms, $s=3\sigma=720$~ms lands past the point where the tax
+alone exceeds the packet baseline ($s=\sthreeSTaxKill$~ms); we measured
+that cell, and it ran collapse-free at its own oracle's pace and still
+lost. The win region
+closes where the tax line meets the packet baseline, at efficiency
+$\eta = N\,T_{\mathrm{sub}}/T_{\mathrm{step}} \approx 23\%$ against
+\peta\% as built. Past $\sigma^{*}_{\mathrm{opt}}$, no slack rescues
+circuits and the oblivious
+designs~\cite{mellette2017rotornet,opera2020} or the packet fabric are
+the right answer.
+
+\subsection{The efficiency price is the fine-slicing tax}
+Since $\delta_r+s$ is a fixed per-boundary tax,
+$\eta \to T_{\mathrm{sub}}/(T_{\mathrm{sub}}+\delta_r+s)$ as slicing gets
+finer: measured 90\% at 270~ms rounds, 54\% at 34~ms rounds. Finer
+multiplexing of scarce circuit ports does not demand better prediction
+(Table~\ref{tab:cliff}). It pays a larger overhead fraction for the
+same absolute tolerance. This inverts the intuition we ourselves
+started with: the cost of granularity is efficiency, not accuracy.
+
+\section{One Budget: Injecting Clock Error}
+\label{sec:skew}
+
+Zero synchronization error by construction is this emulator's instrument,
+not only its limitation: it lets us re-introduce clock error as an
+injected, known quantity and test whether it is exchangeable with
+prediction error millisecond-for-millisecond. The hypothesis, from
+Eq.~\eqref{eq:budget}: an open-loop schedule cannot distinguish a fabric
+clock that is $\xi$ early from a prediction that is $\xi$ early, so
+$P(\cdot)$ should apply to $\varepsilon_{\mathrm{total}} =
+\varepsilon_{\mathrm{pred}} + \varepsilon_{\mathrm{clock}}$. This is
+not true by construction. $\xi$ offsets every scheduled fabric action
+at the actuation layer; the logged prediction and the event-driven
+teardown path are untouched. Early-side superposition is therefore an
+empirical question, not an identity of the emulator. The experiment was
+pre-registered: skew-only cells at $\xi\in\{-5,-8,-12,-20,+50\}$~ms must
+land on Fig.~\ref{fig:penalty}'s curve at abscissa $\xi$; an additivity
+cell (bias $-5$~ms, $\xi=-5$~ms, each individually free) must collapse
+like $\varepsilon=-10$~ms; a cancellation cell (bias $+15$~ms,
+$\xi=-15$~ms) must behave like an oracle. Table~\ref{tab:skew} reports
+the outcomes.
+
+\begin{table}[t]
+\caption{Injected clock error lands on the prediction-error curve
+(single seed, \payload~MB, $s=\pslack$~ms, 18 evaluated steps per cell;
+p50 of the per-step all-to-all).}
+\label{tab:skew}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Cell} & \textbf{bias (ms)} & $\xi$ (ms) &
+$\varepsilon_{\mathrm{total}}$ & \textbf{Collapsed} & \textbf{p50 (ms)} \\
+\midrule
+oracle        & $0$   & $0$   & $0$   & 2/18  & 652 \\
+skew only     & $0$   & $-5$  & $-5$  & 1/18  & 648 \\
+              & $0$   & $-8$  & $-8$  & 0/18  & 641 \\
+              & $0$   & $-12$ & $-12$ & 13/18 & 8224 \\
+              & $0$   & $-20$ & $-20$ & 18/18$^{\dagger}$ & 11473 \\
+              & $0$   & $+50$ & $+50$ & 0/18  & 700 \\
+bias only     & $-5$  & $0$   & $-5$  & 0/18  & 649 \\
+additivity    & $-5$  & $-5$  & $-10$ & 5/18  & 641 \\
+cancellation  & $+15$ & $-15$ & $0$   & 5/18  & 652 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\raggedright\footnotesize $^{\dagger}$Uniformly wedged: every step sits
+at the ${\sim}11.5$~s stranding ceiling, so no within-cell contrast
+exists and the count is read from raw step times, not the relative
+collapse flag.\par}
+\end{table}
+
+The pre-registered predictions hold where they are sharp. The skew-only
+cliff falls in the same $[-12,-9)$~ms bin as the bias-only cliff of
+Table~\ref{tab:cliff}: $\xi=-8$~ms is uniformly benign, $\xi=-12$~ms
+collapses 13 of 18 steps. The late side is linear at the same slope:
+$\xi=+50$~ms costs $+48$~ms of median step time over the same run's
+oracle. Additivity holds. Bias $-5$~ms alone is benign. Skew $-5$~ms
+alone is benign. Their sum, $\varepsilon_{\mathrm{total}}=-10$~ms, sits
+just past the cliff and collapses 5 of 18 steps: two individually
+harmless errors collapse together. Deep skew behaves like deep
+earliness, saturating every round at the stranding ceiling. The
+cancellation cell is supportive but not dispositive: at
+$\varepsilon_{\mathrm{total}}=0$ it collapses 5/18, within the 2--5/18
+band spanned by this testbed's $\varepsilon\equiv0$ controls
+(spontaneous cascades, Section~\ref{sec:cascade}). That is consistent
+with full cancellation, though a single-seed cell cannot exclude a
+small residual skew-specific effect.
+
+We state the conclusion at the width the experiment supports: \emph{in
+this scheduling architecture, clock-relative actuation error enters the
+same timing-margin inequality as prediction error, at the same exchange
+rate}. It is Eq.~\eqref{eq:budget} with $\varepsilon_{\mathrm{pred}}$
+replaced by $\varepsilon_{\mathrm{pred}}+\varepsilon_{\mathrm{clock}}$.
+What the experiment does not measure is distributed clock behavior:
+independent oscillators, frequency error, drift, servo dynamics, and
+per-port offsets whose binding term is the worst early port per round
+all remain future work. What it establishes is the exchange rate at
+which any such error, once realized as actuation-time error, spends the
+same slack. Deployed PTP holds realized clock error below a
+microsecond~\cite{meta2022ptp}; prediction error is measured in
+milliseconds; so the prediction term outweighs the synchronization term
+by $10^{3}$--$10^{4}\times$ in this budget. Precision time made clock
+error the small term. This curve prices the large one.
+
+\section{When Packet Switching Suffices}
+\label{sec:boundary}
+
+The two budgets compose into a three-factor boundary. Circuits inside a
+training job pay only when the traffic is
+\begin{enumerate}
+\item \textbf{exposed}: the operating point is at or below the
+envelope knee (Fig.~\ref{fig:envelope}): low effective per-GPU bandwidth,
+high DP degree, tight pipeline bubbles;
+\item \textbf{contended}: the fabric is oversubscribed enough that
+critical-path traffic pays a multiplier (Section~\ref{sec:capacity}); and
+\item \textbf{predictable}: the job's start-time error, jitter, and
+clock error together fit a slack the operator can afford:
+$\sigma \lesssim \sigma^{*}(s)$, with $s\approx3\sigma$ costing
+$(N{-}1)\,s$ per step in Eq.~\eqref{eq:cost}'s currency
+(Fig.~\ref{fig:slack3sigma}(b) is the lookup).
+\end{enumerate}
+Each factor fails safe in a different direction. Above the knee,
+optimize the packet fabric and stop. In the exposed-and-contended
+regime, schedule circuits with slack sized to the measured error and a
+late-biased predictor. And when prediction error exceeds what any
+affordable slack absorbs (MoE gating, heavy
+stragglers~\cite{stragglers2025,ocpocs2026}), fall back to oblivious
+rotation~\cite{mellette2017rotornet,opera2020} or packet switching,
+which pay a fixed tax instead of a cliff. Line-rate
+growth moves the boundary the wrong way for circuits: rounds shrink with
+rate while $\delta_r+s$ does not, so the efficiency tax of
+Section~\ref{sec:rules} grows even as the required accuracy stays
+constant.
+
+The numeric thresholds in this paper ($\sigma^{*}$, the U-curve
+optimum, the crossing with the packet arm) are this emulator's. They
+are set by its full and fallback rates, $\delta_r$, payload, round
+count, TCP recovery dynamics, and an HTB software spine that stands in
+for, but is not, a tuned production packet fabric. What transfers is
+the procedure: measure the deployment's own penalty curve
+$P(\varepsilon)$ and slack tax line, measure the predictor's
+signed-error distribution, and read the boundary off
+Eq.~\eqref{eq:cost}. The boundary is a recipe, not a constant.
+
+\section{Conclusion}
+
+We measured the timing budget of in-job circuit switching on a software
+circuit-scheduling emulator with zero synchronization error by
+construction. The penalty of misprediction is sharply asymmetric:
+lateness costs $1{:}1$, earliness beyond the engineered slack strands
+data at the fallback rate. The slack is the budget: constant across an
+$8\times$ range of schedule granularity, drawn down equally by
+prediction error, workload jitter, and injected clock-relative
+actuation error, and priced at $N{-}1$~ms of step time per ms. Sizing
+it to the error extends the tolerable prediction error from \psigstar{}
+to \sthreeSigOpt~ms on this testbed. The limitations are stated where
+they bind: a single-host emulator with TCP transport, so magnitudes are
+ours while shapes and mechanisms are the claim; Gaussian injected error
+in place of a measured predictor; single-seed slack and skew cells read
+for locations, not tail probabilities. The next experiment is the
+missing distribution: profile a real training job, predict its
+collective starts, and place that predictor's empirical signed-error
+distribution on these curves. Precision time made the fabric's deadline
+meetable. These curves price what the deadline's input, the prediction,
+must deliver.
+
+\section*{Acknowledgment}
+Per IEEE publication policy on AI-generated text, the authors disclose
+that manuscript prose throughout this paper was drafted and revised with
+the assistance of Claude (Anthropic)~\cite{claude2026}, under the
+authors' direction. All experiments, measurements, analyses, and
+technical claims are the authors' own.
+
+\bibliographystyle{IEEEtran}
+\bibliography{ispcs2026}
+
+\end{document}
