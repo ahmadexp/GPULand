@@ -33,14 +33,20 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
 VAR_DIR = REPO_ROOT / "var"
+
+from gpuland.arms import normalize_arm  # noqa: E402
 
 FIELDS = ["cell", "arm", "dist", "seed", "sigma_ms", "bias_ms", "guard_ms",
           "slack_ms", "delta_r_ms", "subphase_mb", "t_sub_ms", "iter",
-          "eps_ms", "coll_ms", "round_first_ms", "round_last_ms",
+          "eps_ms", "eps_src", "jitter_dist", "jitter_ms",
+          "coll_ms", "round_first_ms", "round_last_ms",
           "round_min_ms", "collapsed", "cascade", "tail"]
 
 
@@ -56,16 +62,40 @@ def read_jsonl(path: Path) -> list[dict]:
     return out
 
 
-def eps_by_iter(cell: str, var_dir: Path) -> dict[int, float]:
-    out = {}
-    for r in read_jsonl(var_dir / f"controller_{cell}.jsonl"):
+def eps_by_iter(cell: str, var_dir: Path) -> tuple[dict[int, float], str]:
+    """eps per iteration, and where it came from.
+
+    Two sources, and the distinction matters for how a row may be read:
+
+      injected  the `predict` record's eps_ms — the error the injected-
+                error oracle *chose*. The controller is open-loop, so this fully
+                determines the applied schedule error: it is an independent
+                variable and P(eps) is a causal response curve.
+      measured  the `resid` record's resid_ms = t_hat - observed coll_start,
+                for the organic predictors (ewma/quantile/period), which are
+                never told the truth. Same sign convention, but this is an
+                *observed* quantity: the step's own cost and its eps are both
+                outputs, so a bin of these is a joint distribution, not a
+                response curve. Read E1 cells as "where did this predictor's
+                error land on the curve the swept cells already measured".
+    """
+    recs = read_jsonl(var_dir / f"controller_{cell}.jsonl")
+    injected = {}
+    for r in recs:
         if r.get("kind") == "predict" and "eps_ms" in r and "iter" in r:
-            out.setdefault(r["iter"], r["eps_ms"])
-    return out
+            if r["eps_ms"] is not None:
+                injected.setdefault(r["iter"], r["eps_ms"])
+    if injected:
+        return injected, "injected"
+    measured = {}
+    for r in recs:
+        if r.get("kind") == "resid" and "resid_ms" in r and "iter" in r:
+            measured.setdefault(r["iter"], r["resid_ms"])
+    return measured, ("measured" if measured else "none")
 
 
 def steps_of(cell: str, runs: Path, var_dir: Path) -> list[dict]:
-    eps = eps_by_iter(cell, var_dir)
+    eps, src = eps_by_iter(cell, var_dir)
     rows = []
     for r in read_jsonl(runs / cell / "rank0.jsonl"):
         if r.get("warmup") or "iter" not in r or "coll_ms" not in r:
@@ -73,7 +103,7 @@ def steps_of(cell: str, runs: Path, var_dir: Path) -> list[dict]:
         sub = r.get("sub_ms") if isinstance(r.get("sub_ms"), list) else []
         rows.append({
             "iter": r["iter"], "coll_ms": r["coll_ms"],
-            "eps_ms": eps.get(r["iter"]),
+            "eps_ms": eps.get(r["iter"]), "eps_src": src,
             "round_first_ms": sub[0] if sub else None,
             "round_last_ms": sub[-1] if sub else None,
             "round_min_ms": min(sub) if sub else None,
@@ -137,12 +167,14 @@ def main(argv: list[str] | None = None) -> int:
         annotate(steps, slack, args.collapse_factor)
         for s in steps:
             rows.append({
-                "cell": cell_dir.name, "arm": m.get("arm"),
+                "cell": cell_dir.name, "arm": normalize_arm(m.get("arm")),
                 "dist": m.get("dist"), "seed": m.get("seed"),
                 "sigma_ms": m.get("sigma_ms"), "bias_ms": m.get("bias_ms"),
                 "guard_ms": m.get("guard_ms"), "slack_ms": slack,
                 "delta_r_ms": m.get("delta_r_ms"), "subphase_mb": mb,
-                "t_sub_ms": m.get("t_sub_ms_nominal"), **s,
+                "t_sub_ms": m.get("t_sub_ms_nominal"),
+                "jitter_dist": m.get("jitter_dist"),
+                "jitter_ms": m.get("jitter_ms"), **s,
             })
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -153,9 +185,11 @@ def main(argv: list[str] | None = None) -> int:
 
     cells = len({r["cell"] for r in rows})
     withe = [r for r in rows if r["eps_ms"] is not None]
+    inj = sum(1 for r in withe if r["eps_src"] == "injected")
     print(f"{len(rows)} steps from {cells} cells -> {args.out}"
           f"   ({skipped} aborted cells skipped)")
-    print(f"  with eps: {len(withe)}   collapsed: {sum(r['collapsed'] for r in rows)}"
+    print(f"  with eps: {len(withe)} ({inj} injected, {len(withe) - inj} measured)"
+          f"   collapsed: {sum(r['collapsed'] for r in rows)}"
           f"   cascade-flagged: {sum(r['cascade'] for r in rows)}"
           f"   recovery-tail: {sum(r['tail'] for r in rows)}")
     return 0

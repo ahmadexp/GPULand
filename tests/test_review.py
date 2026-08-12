@@ -18,7 +18,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from gpuland.controller import (Controller, CorruptedOracle, Oracle,
+from gpuland.controller import (Controller, InjectedOracle, Oracle,
                                 assert_schedule_legal, default_pairs, matchings)
 from gpuland.fabric import FabricConfig, parse_rate
 
@@ -54,14 +54,14 @@ def check(cond: bool, name: str, detail: str = "") -> None:
 
 # ---------------------------------------------------------------- T3
 
-def t3_corrupted_oracle_moments() -> None:
+def t3_injected_oracle_moments() -> None:
     """The x-axis claims to be 'σ_ε in ms' for every distribution. Verify the
     standardisation actually delivers mean=b and std=σ, and characterise the
     left tail — a distribution that cannot produce early predictions makes the
     early/late asymmetry figure uninterpretable across dists."""
-    print("\nT3  CorruptedOracle: is the swept x-axis really σ_ε?")
+    print("\nT3  InjectedOracle: is the swept x-axis really σ_ε?")
     for dist in ("normal", "lognormal", "pareto"):
-        co = CorruptedOracle(bias_ms=0.0, sigma_ms=50.0, dist=dist, seed=1)
+        co = InjectedOracle(bias_ms=0.0, sigma_ms=50.0, dist=dist, seed=1)
         eps = [co.corrupt(0)[1] for _ in range(200_000)]
         mean, std = statistics.fmean(eps), statistics.pstdev(eps)
         frac_early = sum(1 for e in eps if e < 0) / len(eps)
@@ -70,7 +70,7 @@ def t3_corrupted_oracle_moments() -> None:
         print(f"        {dist}: P(early)={frac_early:.3f}  min={min(eps):+.1f} ms  "
               f"max={max(eps):+.1f} ms")
     # the asymmetry that matters for the bias/asymmetry figure
-    co = CorruptedOracle(0.0, 50.0, "pareto", seed=1)
+    co = InjectedOracle(0.0, 50.0, "pareto", seed=1)
     eps = [co.corrupt(0)[1] for _ in range(200_000)]
     check(min(eps) > -30.0,
           "pareto is LEFT-TRUNCATED (cannot be very early)",
@@ -424,7 +424,7 @@ def main() -> int:
     print("=" * 74)
     print("Independent review tests — GPUland prediction-error experiment")
     print("=" * 74)
-    t3_corrupted_oracle_moments()
+    t3_injected_oracle_moments()
     t4_stale_actions()
     t5_circuit_set_consistency()
     t6_rate_parsing()

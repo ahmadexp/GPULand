@@ -45,11 +45,21 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from gpuland.arms import INJECTED, ORGANIC_ARMS, normalize_arm  # noqa: E402
+
 ITERS = int(os.environ.get("ITERS", "30"))
 WARMUP = int(os.environ.get("WARMUP", "12"))   # C3: 24 NCCL pairs must ramp
 DELTA_R_MS = float(os.environ.get("DELTA_R_MS", "25"))  # C2: 6-pair apply ~10 ms eats delta_r=10
 SLACK_MS = float(os.environ.get("SLACK_MS", "10"))
 CLOCK_SKEW_MS = float(os.environ.get("CLOCK_SKEW_MS", "0"))
+# E1 (organic predictor) knobs — env-driven like SLACK_MS so a driver script
+# can sweep one condition per invocation (see scripts/predictor.sh)
+JITTER_DIST = os.environ.get("JITTER_DIST", "uniform")
+JITTER_MS = float(os.environ.get("JITTER_MS", "30"))
+STRAGGLER_MS = float(os.environ.get("STRAGGLER_MS", "0"))
+ALPHA = float(os.environ.get("ALPHA", "0.25"))
+QUANTILE = float(os.environ.get("QUANTILE", "0.9"))
+WINDOW = int(os.environ.get("WINDOW", "10"))
 RATE_MBPS = 237.2          # calibrated full-circuit rate (contention.json)
 CTRL_CPU = os.environ.get("CTRL_CPU", "32,33")
 
@@ -68,13 +78,23 @@ def hostcmd(*cmd):
 # ---------------------------------------------------------------- cells
 
 class Cell:
-    """arm: packet | floor | oracle | corrupted | bias"""
+    """arm: packet | floor | oracle | injected | bias | ewma | quantile | period
+
+    The last three are the E1 organic-predictor arms: the controller is
+    given no `sched` truth, so sigma/bias are meaningless for them and the
+    error is a *measured* residual instead. What varies across those cells
+    is the jitter structure the predictor is up against (jitter_dist)."""
 
     def __init__(self, name: str, arm: str, *, sigma=0.0, bias=0.0, dist="normal",
-                 guard=0.0, mb=32.0, oversub=4.0, seed=0, subphases=4):
+                 guard=0.0, mb=32.0, oversub=4.0, seed=0, subphases=4,
+                 alpha=0.25, quantile=0.9, window=10,
+                 jitter_dist="uniform", jitter_ms=30.0, straggler_ms=0.0):
         self.name, self.arm = name, arm
         self.sigma, self.bias, self.dist, self.guard = sigma, bias, dist, guard
         self.mb, self.oversub, self.seed, self.subphases = mb, oversub, seed, subphases
+        self.alpha, self.quantile, self.window = alpha, quantile, window
+        self.jitter_dist, self.jitter_ms = jitter_dist, jitter_ms
+        self.straggler_ms = straggler_ms
 
     @property
     def t_sub_ms(self) -> float:
@@ -96,8 +116,8 @@ def grid_c1() -> list[Cell]:
 
 def grid_pilot() -> list[Cell]:
     return [Cell("p-floor", "floor"), Cell("p-oracle", "oracle"),
-            Cell("p-n100", "corrupted", sigma=100),
-            Cell("p-n400", "corrupted", sigma=400),
+            Cell("p-n100", "injected", sigma=100),
+            Cell("p-n400", "injected", sigma=400),
             Cell("p-pkt4", "packet")]
 
 
@@ -117,18 +137,18 @@ def grid_full(seeds=(0, 1, 2)) -> list[Cell]:
         cells += [Cell(f"pkt4-s{s}", "packet", seed=s),
                   Cell(f"floor-s{s}", "floor", seed=s),
                   Cell(f"oracle-s{s}", "oracle", seed=s)]
-        cells += [Cell(f"n{sig}-s{s}", "corrupted", sigma=sig, seed=s)
+        cells += [Cell(f"n{sig}-s{s}", "injected", sigma=sig, seed=s)
                   for sig in sigmas]
-        cells += [Cell(f"l{sig}-s{s}", "corrupted", sigma=sig, dist="lognormal", seed=s)
+        cells += [Cell(f"l{sig}-s{s}", "injected", sigma=sig, dist="lognormal", seed=s)
                   for sig in sigmas]
-        cells += [Cell(f"g{g:+d}-s{s}", "corrupted", sigma=400, guard=g, seed=s)
+        cells += [Cell(f"g{g:+d}-s{s}", "injected", sigma=400, guard=g, seed=s)
                   for g in guards]
         for mb in t_sub_mbs:
             cells += [Cell(f"floor-t{mb}-s{s}", "floor", mb=mb, seed=s),
                       Cell(f"pkt4-t{mb}-s{s}", "packet", mb=mb, seed=s)]
             for ratio in t_sub_ratios:
                 sig = round(ratio * mb / RATE_MBPS * 1e3)
-                cells.append(Cell(f"t{mb}-n{sig}-s{s}", "corrupted",
+                cells.append(Cell(f"t{mb}-n{sig}-s{s}", "injected",
                                   sigma=sig, mb=mb, seed=s))
     return cells
 
@@ -413,6 +433,12 @@ def manifest(cell: Cell, run_dir: Path, ctrl_start: dict | None,
         "sigma_ms": cell.sigma, "bias_ms": cell.bias, "dist": cell.dist,
         "guard_ms": cell.guard, "slack_ms": SLACK_MS, "delta_r_ms": DELTA_R_MS,
         "clock_skew_ms": CLOCK_SKEW_MS,
+        # E1 predictor + jitter record: an organic cell's result is
+        # meaningless without both (the predictor and what it faced)
+        "predictor": {"alpha": cell.alpha, "quantile": cell.quantile,
+                      "window": cell.window} if cell.arm in ORGANIC_ARMS else None,
+        "jitter_dist": cell.jitter_dist, "jitter_ms": cell.jitter_ms,
+        "straggler_ms": cell.straggler_ms,
         "subphase_mb": cell.mb, "subphases": cell.subphases,
         "t_sub_ms_nominal": round(cell.t_sub_ms, 2),
         "oversub": cell.oversub if cell.arm == "packet" else None,
@@ -501,10 +527,16 @@ def run_cell(cell: Cell) -> bool:
         if cell.arm == "oracle":
             cmd += ["--mode", "oracle"]
         elif cell.arm == "bias":
-            cmd += ["--mode", "corrupted", "--sigma-ms", "0",
+            cmd += ["--mode", "injected", "--sigma-ms", "0",
                     "--bias-ms", str(cell.bias)]
+        elif cell.arm in ORGANIC_ARMS:
+            cmd += ["--mode", cell.arm, "--alpha", str(cell.alpha),
+                    "--resid-warmup", str(WARMUP)]
+            if cell.arm == "quantile":
+                cmd += ["--quantile", str(cell.quantile),
+                        "--window", str(cell.window)]
         else:
-            cmd += ["--mode", "corrupted", "--sigma-ms", str(cell.sigma),
+            cmd += ["--mode", "injected", "--sigma-ms", str(cell.sigma),
                     "--dist", cell.dist]
         proc = subprocess.Popen(cmd, cwd=str(REPO), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -527,7 +559,11 @@ def run_cell(cell: Cell) -> bool:
           "--coll-mb", "0",
           "--subphase-mb", str(cell.mb),
           "--subphases", str(cell.subphases),
-          "--controller", "10.99.0.1:9700" if proc is not None else "off"]
+          "--controller", "10.99.0.1:9700" if proc is not None else "off",
+          "--jitter-dist", cell.jitter_dist,
+          "--jitter-ms", str(cell.jitter_ms)]
+    if cell.straggler_ms:
+        wl += ["--straggler-ms", str(cell.straggler_ms)]
     if GEMM_DUTY is not None:
         wl += ["--gemm-duty", str(GEMM_DUTY)]
     t0 = time.time()
@@ -551,7 +587,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("what", help="c1 | pilot | full | cell")
     ap.add_argument("specs", nargs="*", help="for 'cell': NAME:ARM:PARAM "
-                    "(packet:K, corrupted:sigma, bias:eps, oracle:-, floor:-)")
+                    "(packet:K, injected:sigma, bias:eps, oracle:-, floor:-, "
+                    "ewma|quantile|period:JITTER_DIST)")
     ap.add_argument("--seeds", default="0,1,2")
     ap.add_argument("--power-budget-w", type=float, default=None,
                     help="estimated AC ceiling: sets the GPU caps to fit and "
@@ -601,11 +638,22 @@ def main() -> int:
         cells = []
         for spec in args.specs:
             name, arm, param = spec.split(":")
+            arm = normalize_arm(arm)   # `corrupted:` still parses
+            # For the organic arms PARAM is the jitter *structure* (a name),
+            # not a sigma — those cells have no injected error to size.
+            if arm in ORGANIC_ARMS:
+                cells.append(Cell(name, arm,
+                                  jitter_dist=JITTER_DIST if param == "-" else param,
+                                  jitter_ms=JITTER_MS, straggler_ms=STRAGGLER_MS,
+                                  alpha=ALPHA, quantile=QUANTILE, window=WINDOW))
+                continue
             p = 0.0 if param == "-" else float(param)
             cells.append(Cell(name, arm,
-                              sigma=p if arm == "corrupted" else 0.0,
+                              sigma=p if arm == INJECTED else 0.0,
                               bias=p if arm == "bias" else 0.0,
-                              oversub=p if arm == "packet" else 4.0))
+                              oversub=p if arm == "packet" else 4.0,
+                              jitter_dist=JITTER_DIST, jitter_ms=JITTER_MS,
+                              straggler_ms=STRAGGLER_MS))
 
     if args.resume:
         done = {c.name for c in cells if is_complete(c.name)}

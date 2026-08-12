@@ -26,7 +26,12 @@ time is known at iteration start — that knowledge is the oracle:
 
 D_i is drawn per-iteration from a *shared* seeded RNG (same sequence on
 every rank), so ranks keep a common schedule; the all-reduce re-syncs them
-each step. The GEMM spin overshoots its deadline by up to one sync batch
+each step. `--jitter-dist` (see gpuland/jitter.py) selects the *structure*
+of that perturbation — iid / autocorrelated / periodic-spike. Structure is
+what an organic predictor can or cannot learn, so it is the independent
+variable of the E1 predictor experiment, while `--jitter-ms` (its scale)
+is held fixed across those arms. The GEMM spin overshoots its deadline by
+up to one sync batch
 (~1-2 ms, honest GPU jitter): the announced t_coll is therefore never
 *later* than the true start, which errs the oracle's circuits to the
 harmless early side.
@@ -53,6 +58,8 @@ from pathlib import Path
 
 import torch
 import torch.distributed as dist
+
+from . import jitter
 
 MS = 1_000_000  # ns per ms
 
@@ -178,7 +185,21 @@ def main() -> int:
                          "covers NCCL ramp + controller compensation converge)")
     ap.add_argument("--compute-ms", type=float, default=300.0)
     ap.add_argument("--jitter-ms", type=float, default=30.0,
-                    help="uniform ± on compute, shared RNG (same on all ranks)")
+                    help="jitter scale on compute, shared RNG (same on all "
+                         "ranks): the ± bound for uniform/periodic, and the "
+                         "matched marginal std jitter_ms/√3 for ar1")
+    ap.add_argument("--jitter-dist", choices=jitter.DISTS, default="uniform",
+                    help="structure of the compute-phase jitter (E1). "
+                         "uniform = iid (no predictor can beat the mean — the "
+                         "floor); ar1 = autocorrelated drift; periodic = "
+                         "checkpoint-style spike; none = deterministic control")
+    ap.add_argument("--jitter-phi", type=float, default=0.9,
+                    help="--jitter-dist ar1: autocorrelation coefficient")
+    ap.add_argument("--jitter-period", type=int, default=10,
+                    help="--jitter-dist periodic: spike every P iterations")
+    ap.add_argument("--jitter-spike-ms", type=float, default=200.0,
+                    help="--jitter-dist periodic: spike height (positive — the "
+                         "step runs long, so it is UNDER-predicted, i.e. early)")
     ap.add_argument("--straggler-ms", type=float, default=0.0,
                     help="per-rank exponential extra delay before coll_start "
                          "(organic-mode noise hook)")
@@ -229,9 +250,15 @@ def main() -> int:
         "nccl", rank=rank, world_size=world,
         init_method=f"tcp://{os.environ['MASTER_ADDR']}:{os.environ['MASTER_PORT']}")
 
-    # shared schedule RNG (identical sequence on every rank) + per-rank noise RNG
-    sched_rng = random.Random(args.seed)
+    # Shared schedule jitter (identical sequence on every rank, seeded from
+    # --seed) + per-rank noise RNG. `--jitter-dist uniform` draws exactly the
+    # sequence the pre-E1 code did, so every cell run before 2026-08-10
+    # reproduces bit-for-bit; the other dists are new structure, not a
+    # different stream.
     rank_rng = random.Random(args.seed * 1000 + 7 + rank)
+    jit = jitter.JitterSource(args.jitter_dist, args.jitter_ms, args.seed,
+                              phi=args.jitter_phi, period=args.jitter_period,
+                              spike_ms=args.jitter_spike_ms)
 
     if args.stagger_s:
         time.sleep(rank * args.stagger_s)   # soften the fleet-wide load step
@@ -273,7 +300,7 @@ def main() -> int:
             # iterations) and the open-loop circuit schedule matches nobody.
             # A barrier is bytes over trickle — cost ~ms, not a rate victim.
             dist.barrier()
-        d_ms = args.compute_ms + sched_rng.uniform(-args.jitter_ms, args.jitter_ms)
+        d_ms = args.compute_ms + jit.next()
         t0 = time.monotonic_ns()
         t_coll = t0 + int(d_ms * MS)
         sender.send("iter_start", it, t_ns=t0)

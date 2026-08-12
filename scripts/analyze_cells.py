@@ -54,7 +54,7 @@ def load_cell(run_dir: Path, keep_aborted: bool = False) -> dict | None:
         return None
 
     row = {
-        "cell": m["cell"], "arm": m["arm"], "dist": m["dist"],
+        "cell": m["cell"], "arm": normalize_arm(m["arm"]), "dist": m["dist"],
         "sigma_nominal_ms": m["sigma_ms"], "bias_ms": m["bias_ms"],
         "guard_ms": m["guard_ms"], "slack_ms": m["slack_ms"],
         "delta_r_ms": m["delta_r_ms"], "subphase_mb": m["subphase_mb"],

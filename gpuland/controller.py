@@ -39,13 +39,30 @@ Predictor modes (the x-axis of the experiment):
 
   oracle      t̂ = the true start announced by the workload (`sched` event).
               The floor of the arm-B family.
-  corrupted   t̂ = true start + b + σ·Z, where Z is a *standardized* draw
+  injected    t̂ = true start + b + σ·Z, where Z is a *standardized* draw
               (mean 0, std 1) from normal / lognormal / pareto. Standardizing
               keeps the x-axis meaning "σ_ε in ms" regardless of tail shape.
-              Seeded for reproducibility. This mode draws the 2-pager curve.
-  ewma        no oracle: predicts t̂ = iter_start + EWMA(compute duration)
-              from observed history; purely reactive (fire on coll_start)
-              until it has one observation. The organic-mode honesty check.
+              Seeded for reproducibility. This mode draws the 2-pager
+              curve. (Spelled `corrupted` before 2026-08-12; the old
+              name is still accepted on the CLI.)
+
+The first two *inject* a chosen ε — they draw the swept x-axis. The three
+below are **organic**: they see no truth at all (`sched` is dropped for
+them), so their ε is not chosen but measured against the observed
+coll_start and logged as a `resid` record. That measurement is E1
+(lab-notes/2026-08-10-predictor-in-the-loop-proposal.md): it closes the
+loop from "σ* ≈ 11 ms is required" to "σ_ε = X ms is achieved".
+
+  ewma        t̂ = iter_start + EWMA(compute duration) from observed
+              history; purely reactive (fire on coll_start) until it has
+              one observation. Anchored: error never accumulates.
+  quantile    t̂ = iter_start + q-quantile of the last k compute durations.
+              The "err late" rule as a predictor — buys the cheap side of
+              the 170:1 asymmetry at an adaptive 1:1 price.
+  period      t̂(n+1) = coll_start(n) + EWMA(iteration period). Free-running:
+              consumes no per-iteration event, so its error accumulates over
+              the whole iteration. The pessimistic realistic case, and the
+              measurement of how much telemetry an OCS control plane needs.
 
 Event protocol — JSON datagrams, one clock (CLOCK_MONOTONIC ns) because all
 senders share this host's kernel:
@@ -72,7 +89,7 @@ actual fire time, apply duration). The analysis pipeline reads this log
 plus var/fabric_events.jsonl.
 
 Run on the host as root (unless --dry-run):
-  sudo python3 -m gpuland.controller run --mode corrupted --sigma-ms 10
+  sudo python3 -m gpuland.controller run --mode injected --sigma-ms 10
   python3 -m gpuland.controller timer-cal
 """
 
@@ -89,6 +106,7 @@ import threading
 import time
 from pathlib import Path
 
+from .arms import normalize_arm
 from .fabric import Fabric, FabricConfig, VethMap, DEFAULT_CONFIG
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -106,6 +124,32 @@ def pctile(xs: list[float], q: float) -> float:
 def stats_ms(xs: list[float]) -> dict:
     return {"n": len(xs), "p50": round(pctile(xs, 50), 3), "p99": round(pctile(xs, 99), 3),
             "max": round(max(xs), 3), "min": round(min(xs), 3)}
+
+
+def resid_stats(xs: list[float], warmup: int = 0) -> dict:
+    """Moments of the prediction residual ε = t̂ - t_true (ms).
+
+    σ (not a percentile spread) is what the cost model consumes, and skew
+    says which side of the ~170:1 asymmetric penalty the error lands on —
+    so both are first-class here rather than derived downstream. `warmup`
+    drops the leading steps where an organic predictor is still priming
+    (it has no history and fires reactively; those ε are not the
+    predictor's steady-state accuracy).
+    """
+    xs = xs[warmup:]
+    n = len(xs)
+    if n == 0:
+        return {"n": 0}
+    mean = sum(xs) / n
+    var = sum((x - mean) ** 2 for x in xs) / (n - 1) if n > 1 else 0.0
+    sd = math.sqrt(var)
+    skew = (sum((x - mean) ** 3 for x in xs) / n / sd ** 3) if sd > 0 else 0.0
+    return {"n": n, "mean_ms": round(mean, 3), "sigma_ms": round(sd, 3),
+            "skew": round(skew, 3), "p50": round(pctile(xs, 50), 3),
+            "min": round(min(xs), 3), "max": round(max(xs), 3),
+            # the model's collapse term: how often ε landed early enough to
+            # outrun the slack is measured here, not assumed Gaussian
+            "frac_early_10ms": round(sum(1 for x in xs if x < -10.0) / n, 4)}
 
 
 # ---------------------------------------------------------------- timer
@@ -174,17 +218,19 @@ class Timer(threading.Thread):
 
 class Oracle:
     name = "oracle"
+    organic = False
 
     def corrupt(self, t_true_ns: int) -> tuple[int, float]:
         return t_true_ns, 0.0
 
 
-class CorruptedOracle:
+class InjectedOracle:
     """t̂ = t_true + b + σ·Z with Z standardized so σ_ε is the actual std
     of the injected error for every distribution (lognormal / pareto keep
     their straggler-shaped right tail, just rescaled)."""
 
-    name = "corrupted"
+    name = "injected"
+    organic = False
     _LN_MEAN = math.exp(0.5)                       # lognormvariate(0, 1)
     _LN_STD = math.sqrt((math.e - 1) * math.e)
     _PAR_MEAN = 1.5                                # paretovariate(3)
@@ -208,10 +254,22 @@ class CorruptedOracle:
         return t_true_ns + int(eps_ms * MS), eps_ms
 
 
+#: retired name, kept so out-of-tree readers (the paper worktree's
+#: make_slack3.py, older notebooks) keep importing. Renamed 2026-08-12 —
+#: see gpuland/arms.py for why.
+CorruptedOracle = InjectedOracle
+
+
 class Ewma:
-    """Learns compute duration (iter_start -> coll_start) online."""
+    """Learns compute duration (iter_start -> coll_start) online.
+
+    Anchored: re-reads the clock at every iteration start, so its error is
+    the compute phase's unpredictability alone and never accumulates.
+    """
 
     name = "ewma"
+    organic = True
+    anchored = True                      # predicts from this iter's iter_start
 
     def __init__(self, alpha: float):
         self.alpha = alpha
@@ -223,6 +281,74 @@ class Ewma:
 
     def predict(self, t_iter_start_ns: int) -> int | None:
         return None if self.d_ns is None else t_iter_start_ns + self.d_ns
+
+
+class QuantileWindow:
+    """The "err late" rule made into a predictor: t̂ = iter_start + the
+    q-quantile of the last k observed compute durations.
+
+    An averaging predictor splits its error either side of the truth, and
+    the two sides are priced ~170:1 apart (C1 gate: late 1.0×ε, early
+    ~188×|ε|). Predicting a high quantile deliberately buys lateness — the
+    cheap side — at a known 1:1 price, which is the same trade a negative
+    guard band makes, but adaptive: the offset it pays is exactly the
+    spread the workload actually shows, not a constant chosen up front.
+    """
+
+    name = "quantile"
+    organic = True
+    anchored = True
+
+    def __init__(self, q: float, window: int):
+        if not 0.0 < q <= 1.0:
+            raise ValueError(f"--quantile must be in (0, 1], got {q}")
+        self.q, self.window = q, max(1, window)
+        self.hist: list[int] = []
+
+    def observe(self, d_ns: int) -> None:
+        self.hist.append(d_ns)
+        if len(self.hist) > self.window:
+            del self.hist[0]
+
+    def predict(self, t_iter_start_ns: int) -> int | None:
+        if not self.hist:
+            return None
+        xs = sorted(self.hist)
+        # nearest-rank order statistic: with q=1.0 this is the window max,
+        # i.e. "assume the worst compute phase you have seen lately"
+        idx = min(len(xs) - 1, max(0, math.ceil(self.q * len(xs)) - 1))
+        return t_iter_start_ns + xs[idx]
+
+
+class FreeRunning:
+    """Free-running period predictor: t̂(n+1) = coll_start(n) + EWMA(period).
+
+    The pessimistic realistic case. `ewma`/`quantile` assume the fabric
+    controller is fed a per-iteration `iter_start` event — a real OCS
+    controller may see nothing but its own past actuations, in which case it
+    must free-run on the job's period and its error accumulates across the
+    whole iteration (compute *and* collective), not just the compute phase.
+    Distinguishing these two anchorings is the point: they are the two ends
+    of how much telemetry an OCS control plane needs.
+    """
+
+    name = "period"
+    organic = True
+    anchored = False                     # predicts n+1 at n's coll_start
+
+    def __init__(self, alpha: float):
+        self.alpha = alpha
+        self.period_ns: int | None = None
+        self.last_coll_ns: int | None = None
+
+    def observe_coll(self, t_coll_ns: int) -> int | None:
+        """Feed this iteration's true start; get the next one's prediction."""
+        if self.last_coll_ns is not None:
+            d = t_coll_ns - self.last_coll_ns
+            self.period_ns = d if self.period_ns is None else int(
+                self.alpha * d + (1 - self.alpha) * self.period_ns)
+        self.last_coll_ns = t_coll_ns
+        return None if self.period_ns is None else t_coll_ns + self.period_ns
 
 
 # ---------------------------------------------------------------- fabric stub
@@ -288,6 +414,8 @@ class Controller:
         self.apply_ms: list[float] = []
         self.live_err_ms: list[float] = []      # t_live - (t̂ - g)
         self.live_vs_true_ms: list[float] = []  # t_live - observed coll_start
+        self.resid_ms: list[float] = []         # t̂ - observed coll_start (= ε)
+        self.resid_warmup = 0                   # steps to drop from the ε summary
         VAR_DIR.mkdir(exist_ok=True)
         self._log = log_path.open("a")
 
@@ -351,8 +479,8 @@ class Controller:
 
     def on_sched(self, n: int, t_coll_ns: int, t_sub_ns: int | None = None,
                  subphases: int | None = None) -> None:
-        if self.pred.name == "ewma":
-            return  # ewma must not see the oracle's schedule
+        if self.pred.organic:
+            return  # an organic predictor must not see the oracle's schedule
         if subphases is not None and subphases != len(self.schedule):
             self.log(kind="error", err=f"sched announces {subphases} sub-phases "
                      f"but controller has {len(self.schedule)} configurations")
@@ -368,7 +496,8 @@ class Controller:
         with self.lock:
             it = self._iter(n)
             it.setdefault("iter_start", t_ns)  # first rank wins
-            if self.pred.name == "ewma" and "t_hat" not in it:
+            anchored = getattr(self.pred, "anchored", False)
+            if self.pred.organic and anchored and "t_hat" not in it:
                 t_hat = self.pred.predict(t_ns)
                 if t_hat is not None:
                     self._schedule_cycle(n, it, t_hat, t_true_ns=None, eps_ms=None)
@@ -387,11 +516,37 @@ class Controller:
             it["coll_start"] = t_ns
             if "t_live" in it:
                 self.live_vs_true_ms.append((it["t_live"] - t_ns) / MS)
-            if self.pred.name == "ewma":
-                if "iter_start" in it:
-                    self.pred.observe(t_ns - it["iter_start"])
-                if "t_hat" not in it:  # warmup: no prediction existed — react
-                    self.log(kind="predict", iter=n, mode="ewma-reactive")
+            # The realised prediction error of THIS step, for every mode:
+            # eps = t̂ - t_true, the same sign convention InjectedOracle
+            # injects (positive = predicted late = benign 1:1; negative =
+            # predicted early = the collapsing side). For the organic modes
+            # this is the only place ε exists at all — nothing was injected,
+            # so it has to be recovered against the observed truth.
+            if "t_hat" in it:
+                resid = (it["t_hat"] - t_ns) / MS
+                self.resid_ms.append(resid)
+                self.log(kind="resid", iter=n, mode=self.pred.name,
+                         t_hat_ns=it["t_hat"], t_true_ns=t_ns,
+                         resid_ms=round(resid, 3))
+            if self.pred.organic:
+                if getattr(self.pred, "anchored", False):
+                    if "iter_start" in it:
+                        self.pred.observe(t_ns - it["iter_start"])
+                    react = "t_hat" not in it
+                else:
+                    # free-running: this step's truth is the anchor for the
+                    # NEXT step's prediction, which is scheduled right here —
+                    # no per-iteration event is consumed at all
+                    t_hat_next = self.pred.observe_coll(t_ns)
+                    react = "t_hat" not in it
+                    if t_hat_next is not None:
+                        nxt = self._iter(n + 1)
+                        if "t_hat" not in nxt:
+                            self._schedule_cycle(n + 1, nxt, t_hat_next,
+                                                 t_true_ns=None, eps_ms=None)
+                if react:  # warmup: no prediction existed — react
+                    self.log(kind="predict", iter=n,
+                             mode=f"{self.pred.name}-reactive")
                     # fire the whole configuration schedule from now: t̂ such
                     # that config 0's reconf is due immediately
                     self._schedule_cycle(
@@ -565,6 +720,10 @@ class Controller:
             "live_err_ms": stats_ms(self.live_err_ms) if self.live_err_ms else None,
             "live_vs_coll_start_ms": stats_ms(self.live_vs_true_ms) if self.live_vs_true_ms else None,
             "teardown_clobbers_avoided": self.clobbers_avoided,
+            # E1's headline: the predictor's own achieved accuracy. Warmup
+            # steps are dropped here for the same reason the workload drops
+            # them from its summary — a priming predictor is not the result.
+            "resid_ms": resid_stats(self.resid_ms, warmup=self.resid_warmup),
         }
         self.log(kind="summary", **s)
         return s
@@ -651,10 +810,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         os.sched_setaffinity(0, {int(c) for c in args.cpu.split(",")})
     if args.mode == "oracle":
         pred = Oracle()
-    elif args.mode == "corrupted":
-        pred = CorruptedOracle(args.bias_ms, args.sigma_ms, args.dist, args.seed)
-    else:
+    elif args.mode == "injected":
+        pred = InjectedOracle(args.bias_ms, args.sigma_ms, args.dist, args.seed)
+    elif args.mode == "ewma":
         pred = Ewma(args.alpha)
+    elif args.mode == "quantile":
+        pred = QuantileWindow(args.quantile, args.window)
+    else:
+        pred = FreeRunning(args.alpha)
 
     cfg = FabricConfig.load(args.config)
     if args.pairs:
@@ -678,6 +841,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                       slack_ns=int(args.slack_ms * MS),
                       t_sub_ns=int(args.t_sub_ms * MS),
                       clock_skew_ns=int(args.clock_skew_ms * MS))
+    ctrl.resid_warmup = args.resid_warmup
     ctrl.log(kind="start", mode=args.mode,
              schedule=[sorted(p) for p in schedule],
              delta_r_ms=args.delta_r_ms, guard_ms=args.guard_ms,
@@ -685,7 +849,8 @@ def cmd_run(args: argparse.Namespace) -> int:
              clock_skew_ms=args.clock_skew_ms,
              sigma_ms=args.sigma_ms, bias_ms=args.bias_ms, dist=args.dist,
              seed=args.seed, alpha=args.alpha, ranks=args.ranks,
-             dry_run=args.dry_run)
+             quantile=args.quantile, window=args.window,
+             resid_warmup=args.resid_warmup, dry_run=args.dry_run)
     ctrl.prime()
     ctrl.timer.start()
     listen(ctrl, args.port)
@@ -738,12 +903,29 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("run", help="run the controller daemon")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    p.add_argument("--mode", choices=["oracle", "corrupted", "ewma"], default="oracle")
+    p.add_argument("--mode", default="oracle", type=normalize_arm,
+                   choices=["oracle", "injected", "ewma", "quantile", "period"],
+                   help="oracle/injected inject a chosen ε (the swept x-axis); "
+                        "ewma/quantile/period are organic — they see no truth "
+                        "and their ε is measured, not chosen (E1). "
+                        "`corrupted` is accepted as the retired spelling of "
+                        "`injected` so pre-2026-08-12 commands still run.")
     p.add_argument("--sigma-ms", type=float, default=0.0)
     p.add_argument("--bias-ms", type=float, default=0.0)
     p.add_argument("--dist", choices=["normal", "lognormal", "pareto"], default="normal")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--alpha", type=float, default=0.25, help="EWMA smoothing")
+    p.add_argument("--alpha", type=float, default=0.25,
+                   help="EWMA smoothing (--mode ewma and period)")
+    p.add_argument("--quantile", type=float, default=0.9,
+                   help="--mode quantile: which order statistic of the window "
+                        "to predict; 1.0 = the window max ('assume the worst "
+                        "compute phase seen lately'). Higher = err later.")
+    p.add_argument("--window", type=int, default=10,
+                   help="--mode quantile: how many past compute durations the "
+                        "order statistic is taken over")
+    p.add_argument("--resid-warmup", type=int, default=12,
+                   help="steps dropped from the ε summary while an organic "
+                        "predictor primes (match the workload's --warmup)")
     p.add_argument("--pairs", help="s:d,s:d,... — forces a single static config "
                                    "(default: the --subphases schedule)")
     p.add_argument("--subphases", type=int, default=4,

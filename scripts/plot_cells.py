@@ -17,6 +17,7 @@ import argparse
 import csv
 import statistics
 from collections import defaultdict
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -75,7 +76,7 @@ def fig_curve(rows, out: Path) -> None:
     fig, ax = plt.subplots(figsize=(4.6, 3.2), dpi=200)
     a_excess = arm_a_excess(rows)
     for dist, color in (("normal", C_NORMAL), ("lognormal", C_LOGNORM)):
-        sel = [r for r in rows if r["arm"] == "corrupted" and r["dist"] == dist
+        sel = [r for r in rows if normalize_arm(r["arm"]) == INJECTED and r["dist"] == dist
                and r["guard_ms"] == 0 and r["subphase_mb"] == 32]
         pts = seed_mean(sel)
         if not pts:
@@ -106,7 +107,7 @@ def fig_family(rows, out: Path) -> None:
     # sequential job: one hue, light -> dark with T_sub
     shades = {8: "#9ecae1", 16: "#4292c6", 32: "#2171b5", 64: "#08306b"}
     for mb, color in shades.items():
-        sel = [r for r in rows if r["arm"] == "corrupted" and r["dist"] == "normal"
+        sel = [r for r in rows if normalize_arm(r["arm"]) == INJECTED and r["dist"] == "normal"
                and r["guard_ms"] == 0 and r["subphase_mb"] == mb]
         pts = seed_mean(sel)
         if not pts:
@@ -131,7 +132,7 @@ def fig_family(rows, out: Path) -> None:
 
 def fig_guard(rows, out: Path) -> None:
     fig, ax = plt.subplots(figsize=(4.6, 3.2), dpi=200)
-    sel = [r for r in rows if r["arm"] == "corrupted" and r["dist"] == "normal"
+    sel = [r for r in rows if normalize_arm(r["arm"]) == INJECTED and r["dist"] == "normal"
            and r["sigma_nominal_ms"] == 400 and r["subphase_mb"] == 32]
     groups = defaultdict(list)
     for r in sel:

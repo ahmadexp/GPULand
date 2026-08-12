@@ -20,8 +20,12 @@ from __future__ import annotations
 import argparse
 import json
 import socket
-import random
+import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from gpuland import jitter
 
 MS = 1_000_000
 
@@ -40,7 +44,14 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=9700)
     ap.add_argument("--iters", type=int, default=20)
     ap.add_argument("--compute-ms", type=float, default=300.0)
-    ap.add_argument("--jitter-ms", type=float, default=30.0, help="uniform ± on compute")
+    ap.add_argument("--jitter-ms", type=float, default=30.0, help="jitter scale on compute")
+    ap.add_argument("--jitter-dist", choices=jitter.DISTS, default="uniform",
+                    help="jitter structure (same models train_loop uses) — lets "
+                         "the E1 organic predictors be smoke-tested off-box, "
+                         "including the periodic (collapsing) arm")
+    ap.add_argument("--jitter-phi", type=float, default=0.9)
+    ap.add_argument("--jitter-period", type=int, default=10)
+    ap.add_argument("--jitter-spike-ms", type=float, default=200.0)
     ap.add_argument("--coll-ms", type=float, default=200.0)
     ap.add_argument("--subphases", type=int, default=0,
                     help="announce an S-round schedule in sched (0 = old protocol)")
@@ -50,7 +61,9 @@ def main() -> int:
     ap.add_argument("--no-stop", action="store_true", help="leave the controller running")
     args = ap.parse_args()
 
-    rng = random.Random(args.seed)
+    jit = jitter.JitterSource(args.jitter_dist, args.jitter_ms, args.seed,
+                              phi=args.jitter_phi, period=args.jitter_period,
+                              spike_ms=args.jitter_spike_ms)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     addr = (args.host, args.port)
 
@@ -60,7 +73,7 @@ def main() -> int:
 
     for n in range(args.iters):
         t0 = time.monotonic_ns()
-        compute_ns = int((args.compute_ms + rng.uniform(-args.jitter_ms, args.jitter_ms)) * MS)
+        compute_ns = int((args.compute_ms + jit.next()) * MS)
         t_coll = t0 + compute_ns
         send(ev="iter_start", iter=n, rank=0, t_ns=t0)
         sched = {"ev": "sched", "iter": n, "rank": 0, "t_coll_ns": t_coll}
@@ -76,7 +89,8 @@ def main() -> int:
     if not args.no_stop:
         send(ev="stop")
     print(f"smoke: sent {args.iters} iterations "
-          f"(compute {args.compute_ms}±{args.jitter_ms} ms, coll {args.coll_ms} ms)")
+          f"(compute {args.compute_ms} ms {args.jitter_dist}±{args.jitter_ms}, "
+          f"coll {args.coll_ms} ms)")
     return 0
 
 

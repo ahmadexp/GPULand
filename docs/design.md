@@ -72,16 +72,47 @@ is the predicted collective start:
 
 - **oracle**: t̂ = true start (reads the actual schedule) → the floor of
   the B family; its gap below the packet line is the emulated OCS win.
-- **corrupted-oracle(b, σ_ε, dist)**: t̂ = t + error drawn from N(b, σ_ε)
+- **injected(b, σ_ε, dist)**: t̂ = t + error drawn from N(b, σ_ε)
   or heavy-tailed (lognormal/Pareto, straggler-shaped). Gives exact control
   of the x-axis → the controlled-mode curve. **This is the 2-pager.**
-- **EWMA**: real predictor over the event history, used with physical noise
-  injection (organic mode) — the later honesty check that measured
-  (σ, overhead) points land on the controlled curve.
+  (Spelled `corrupted` until 2026-08-12; renamed because it collided
+  with this repo's data-integrity vocabulary — see gpuland/arms.py.
+  Old manifests and the old `--mode`/cell spelling still read.)
+- **organic predictors (E1, 2026-08-10)**: real predictors over the event
+  history, told no truth at all (the `sched` datagram is dropped for them),
+  so ε is *measured* against the observed collective start rather than
+  chosen. Three, differing in what they anchor on and which side they err:
+  - `ewma` — t̂ = iter_start + EWMA(compute duration). Anchored, so error
+    never accumulates; sees only compute-phase unpredictability.
+  - `quantile` — t̂ = iter_start + q-quantile of the last k durations. The
+    "err late" rule as a predictor: buys the cheap side of the asymmetry
+    at an adaptive 1:1 price instead of a fixed guard band.
+  - `period` — t̂(n+1) = coll_start(n) + EWMA(period). Free-running,
+    consumes no per-iteration event; error accumulates over the whole
+    iteration. Prices how much telemetry an OCS control plane needs.
+
+  What varies against them is the *structure* of the workload's jitter
+  (`gpuland/jitter.py`, `--jitter-dist`), not its scale — every arm is
+  matched on σ = jitter_ms/√3. Against iid noise no predictor can beat the
+  mean, so an organic cell run against the as-built uniform jitter measures
+  σ_ε ≡ σ_jitter by construction and answers nothing; `ar1` (drift) and
+  `periodic` (checkpoint spike) are what make the arm informative. This is
+  the honesty check that measured (σ, overhead) points land on the
+  controlled curve — and the closing of the loop from *required* σ* to
+  *achieved* σ_ε.
 
 Error asymmetry is a result, not a bug: late prediction → ranks stall at
 trickle for ≈ ε + δ_r on the critical path; early prediction → idle
 circuits and torn-down predecessors.
+
+**Sign convention, once, because everything downstream depends on it:**
+`ε = t̂ − t_true`, so ε > 0 means the prediction (and therefore the whole
+open-loop configuration schedule) lands *late* — priced 1.0×ε, benign —
+and ε < 0 means it lands *early*, which tears a circuit down mid-transfer
+and is priced ~188×|ε| (C1 gate). One prediction anchors every boundary in
+the cycle, so an early setup cannot be bought without an early *teardown*:
+that is why "err late" is the design rule, and why any predictor that
+averages is dangerous at a step whose duration it has not yet seen.
 
 ### The contended crossbar (Option A, 2026-07-28)
 
@@ -131,7 +162,7 @@ MEMS-faithful — giving an oracle floor ≈ 4·(T_sub + δ_r + s) ≈ 680 ms at
 - y: step-time overhead % above the shared floor (compute + collective at
   full R, no contention, no reconfig); companion p99.
 - curves: packet flat line (per oversub ratio) · circuit-oracle floor ·
-  circuit with corrupted oracle (rising; crossover ε\* = headline) ·
+  circuit with injected-error arm (rising; crossover ε\* = headline) ·
   guard-band family (fire g early on purpose; envelope = guard-band sizing
   result — prediction-error guard bands as the ms-scale sibling of ISPCS's
   ns-scale TDM slot guards).

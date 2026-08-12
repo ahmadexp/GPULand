@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gpuland import controller as ctrlmod
-from gpuland.controller import Controller, CorruptedOracle, DryFabric, Oracle
+from gpuland.controller import Controller, InjectedOracle, DryFabric, Oracle
 
 MS = 1_000_000
 
@@ -89,7 +89,7 @@ def test_zero_skew_matches_the_documented_formula(var_dir):
 
 def test_eps_ms_unchanged_and_skew_ms_logged(var_dir):
     t_true = time.monotonic_ns() + 5_000 * MS
-    pred = CorruptedOracle(bias_ms=3.0, sigma_ms=0.0, dist="normal", seed=0)
+    pred = InjectedOracle(bias_ms=3.0, sigma_ms=0.0, dist="normal", seed=0)
     ctrl = make_ctrl(var_dir, "predict", clock_skew_ms=-12.0, predictor=pred)
     ctrl.on_sched(0, t_true)
     ctrl._log.flush()

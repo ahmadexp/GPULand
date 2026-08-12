@@ -56,7 +56,7 @@ late, and the predicted crossover moves from ~9 s to sub-second.
 ```
 gpuland/            python package
   fabric.py         data plane: build arms A/B, flip circuits (THE core primitive)
-  controller.py     arm-B daemon: predictors (oracle/corrupted/EWMA), timed
+  controller.py     arm-B daemon: predictors (oracle/injected/EWMA), timed
                     flips with the δ_r dark period, UDP event listener
   train_loop.py     per-rank workload: GEMM-spin to a programmed deadline,
                     ring all-reduce + inter-pod P2P (NCCL), emits events
@@ -107,7 +107,7 @@ python3 -m gpuland.fabric pin-inter                  # floor: all 24 pairs full 
 python3 -m gpuland.fabric status
 
 # arm-B controller (after build-circuit); smoke-test it without GPUs:
-python3 -m gpuland.controller run --mode corrupted --sigma-ms 10 --cpu 32,33 &
+python3 -m gpuland.controller run --mode injected --sigma-ms 10 --cpu 32,33 &
 python3 scripts/smoke_controller.py --iters 40 --subphases 4  # with --ranks 1 above
 python3 -m gpuland.controller timer-cal              # scheduler wake precision
 
@@ -116,6 +116,12 @@ sudo bash scripts/setup_power.sh     # power caps, boost off — see below
 python3 scripts/run_cells.py c1      # §5 knee-check gate — run this FIRST
 python3 scripts/run_cells.py full --resume   # the §7 grid (129 cells)
 python3 scripts/analyze_cells.py && python3 scripts/plot_cells.py
+
+# E1 — measure a real predictor's own error instead of injecting one:
+bash scripts/predictor.sh pass1              # 5 jitter conditions × 5 cells
+python3 scripts/predictor_report.py --prefix p1   # sigma_hat -> required slack
+export S_UNIF=... S_AR1=... S_PER=...        # the numbers it prints
+bash scripts/predictor.sh pass2              # re-run at the sized slack
 ```
 
 **Power.** The box hard-power-cut six times on 2026-07-28 (AC-side; PSU swap
@@ -142,13 +148,13 @@ that number.
 - [x] Calibration on GPUland: **GO** — flip p50 0.78 ms / p99 1.40 ms
       (kernel counters, 30 trials), all rates 94.9% of nominal, spine
       contention exact ([lab note](lab-notes/2026-07-27-fabric-calibration-results.md))
-- [x] Circuit controller daemon (oracle / corrupted-oracle / EWMA): smoke-
+- [x] Circuit controller daemon (oracle / injected-error / EWMA): smoke-
       tested on the box — circuits live at t̂ with **0.3 ms std** actuation
       noise, timer wakes at µs precision, UDP event path p99 1.4 ms
       ([lab note](lab-notes/2026-07-27-controller-build-and-timing.md))
 - [x] Workload harness (`train_loop.py`): first full-size A/B cells on all
       7 T4s — packet 4:1 costs **+197%** step time vs the circuit-oracle
-      floor; corrupted oracle at σ=50 ms costs **+1.4%**; both arms match
+      floor; injected-error oracle at σ=50 ms costs **+1.4%**; both arms match
       analytic predictions to ≤0.3%
       ([lab note](lab-notes/2026-07-27-train-loop-first-ab-points.md))
 - [x] **Option A — contended crossbar** (2026-07-28): all-to-all as four
@@ -197,6 +203,21 @@ that number.
       model's N−1 tax), win-region ridge s*/σ ∈ [1.7, 3.2], σ*_opt ≈
       253 ms, tax-alone kill at s ≈ 587 ms
       ([lab note](lab-notes/2026-07-30-slack-3sigma-ucurve.md))
+- [x] **E1 harness — predictor in the loop** (2026-08-10): three *organic*
+      predictors (`ewma` anchored, `quantile` = the "err late" rule as a
+      predictor, `period` free-running) that are told no truth, so their ε
+      is measured (`resid` records) instead of injected; four jitter
+      structures matched on σ (`gpuland/jitter.py`: iid / AR(1) drift /
+      checkpoint spike / none). Off-box smoke already shows the mechanism:
+      against a periodic spike EWMA lands **−195 ms early on the spike
+      step** (the collapsing side) while a q=1.0 window predictor removes
+      those events entirely (early-tail mass 0.20 → 0.00) for a chronic
+      +200 ms of benign lateness
+      ([proposal](lab-notes/2026-08-10-predictor-in-the-loop-proposal.md))
+- [ ] **E1 run** — `bash scripts/predictor.sh pass1`, then
+      `scripts/predictor_report.py` for σ̂_ε per arm, then `pass2` at the
+      slack that σ̂ implies. Closes the loop from "σ* ≈ 11 ms is required"
+      to "σ_ε = X ms is achieved". ~20 cells/pass, ~20 min each
 - [ ] **PSU swap** — spare RM850x on hand; every sweep since 2026-07-28
       ran capped under the demonstrated-survivable power envelope on the
       suspect unit
