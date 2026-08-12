@@ -47,14 +47,13 @@ measure the price of misprediction on a 7-GPU software circuit-scheduling
 emulator whose ranks share one kernel clock: clock-synchronization error
 is zero by construction, so every millisecond of degradation is
 attributable to the schedule. Late reconfiguration costs its lateness,
-$1{:}1$. Early reconfiguration tears down paths mid-transfer and
-approaches the cost of never switching: a ${\sim}\pasym\times$ asymmetry
-in tolerance, the late side extrapolated at the measured slope.
-Tolerance to earliness equals the engineered idle slack at each circuit
-boundary, a constant across an $8\times$ range of slice durations
-(payload co-varying);
-workload jitter and prediction error measurably draw down the same
-margin, and injected clock-relative actuation error enters the identical
+$1{:}1$. Early reconfiguration tears down paths mid-transfer and costs
+nearly as much as never switching: a ${\sim}\pasym\times$ asymmetry,
+with the late side extrapolated at the measured slope. The tolerance to
+earliness is the engineered idle slack at each circuit boundary, and it
+stays constant across an $8\times$ range of slice durations (payload
+co-varying). Workload jitter and prediction error draw down the same
+slack, and injected clock-relative actuation error enters the same
 budget, millisecond for millisecond. The design rules follow with
 measured exchange rates: predictors must err late, and slack sized to the
 error (${\approx}3\sigma$ under a Gaussian error model) extends the
