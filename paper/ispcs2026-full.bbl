@@ -70,7 +70,7 @@ X.~Liao, Y.~Sun, H.~Tian, X.~Wan \emph{et~al.}, ``{MixNet}: A runtime
   training,'' in \emph{Proc. ACM SIGCOMM}, 2025, arXiv:2501.03905.
 
 \bibitem{orchestrrl2026}
-Z.~Tan, T.~Feng, Y.~Zhou, Y.~Jiang, W.~Zhu, and Y.~Xu, ``{OrchestrRL}: Dynamic
+X.~Tan, Y.~Feng, Y.~Zhou, Y.~Jiang, Y.~Zhu, and H.~Xu, ``{OrchestrRL}: Dynamic
   compute and network orchestration for disaggregated {RL},'' arXiv:2601.01209,
   2026.
 
@@ -116,9 +116,5 @@ H.~Ballani, P.~Costa, R.~Behrendt \emph{et~al.}, ``Sirius: A flat datacenter
 A.~Golden, M.~Kuchnik, S.~Hsia, Z.~DeVito, G.-Y. Wei, D.~Brooks, and C.-J. Wu,
   ``{PRISM}: Probabilistic runtime insights and scalable performance modeling
   for large-scale distributed training,'' arXiv:2510.15596, 2025.
-
-\bibitem{claude2026}
-{Anthropic}, ``Claude (fable~5) large language model,''
-  \url{https://www.anthropic.com/claude}, 2026.
 
 \end{thebibliography}

@@ -48,7 +48,8 @@ emulator whose ranks share one kernel clock: clock-synchronization error
 is zero by construction, so every millisecond of degradation is
 attributable to the schedule. Late reconfiguration costs its lateness,
 $1{:}1$. Early reconfiguration tears down paths mid-transfer and
-approaches the cost of never switching, a ${\sim}\pasym\times$ asymmetry.
+approaches the cost of never switching: a ${\sim}\pasym\times$ asymmetry
+in tolerance, the late side extrapolated at the measured slope.
 Tolerance to earliness equals the engineered idle slack at each circuit
 boundary, a constant across an $8\times$ range of slice durations;
 workload jitter and prediction error measurably draw down the same
@@ -67,7 +68,7 @@ rates, reconfiguration cost, and measured error distribution.
 
 \section{Introduction}
 
-Optical circuit switching has crossed from research to production at
+Optical circuit switching (OCS) has crossed from research to production at
 datacenter scale~\cite{poutievski2022jupiter,jouppi2023tpu}. AI training
 traffic, meanwhile, is unusually regular: every round repeats nearly the
 same collectives on nearly the same schedule~\cite{cassini2024}, which
@@ -170,13 +171,15 @@ exposed and contended. Everything below assumes such a regime.
 \caption{Exposed-communication envelope, Llama-3 8B (DP=16). Above
 ${\sim}100$~Gbps the network hides behind compute; below ${\sim}50$~Gbps
 exposed communication dominates the step. The envelope caps what \emph{any}
-fabric improvement can win.}
+fabric improvement can win. Data: companion simulation campaign
+(Section~\ref{sec:capacity}), not the testbed of
+Section~\ref{sec:testbed}.}
 \label{fig:envelope}
 \end{figure}
 
 \label{sec:solved}
 The same campaign prices the fabric's synchronization requirements under
-its modeled, steady-state conditions. Simulated clock skew leaves mean and
+its modeled, steady-state conditions. Simulated clock error leaves mean and
 P99 step time unchanged up to $\sigma\approx10~\mu$s against a 437~ms
 step (divergence only at $\sigma\ge1$~ms), and pipeline-phase boundaries
 leave 100~ms--5~s of setup slack, hiding circuit setup times to
@@ -280,10 +283,10 @@ with per-round allotment $A = T_{\mathrm{sub}} + \delta_r + s$. The
 whole-schedule guard $g$ (default 0; $g<0$ fires deliberately late,
 Section~\ref{sec:rules}) shifts every deadline together; the slack $s$
 (default \pslack~ms) is idle margin deliberately left at every boundary.
-The prediction is corrupted with known error:
+Known error is injected into the prediction:
 $\hat t = t_{\mathrm{true}} + \varepsilon$, with $\varepsilon$ either
 deterministic (bias cells) or drawn per step from a standardized
-distribution at scale $\sigma$ (corrupted cells). Timer wake error is
+distribution at scale $\sigma$ (injected cells). Timer wake error is
 $\ll100~\mu$s and the controller pre-fires flips by its learned apply
 duration, so circuits are live, not merely requested, at the scheduled
 instant. The baseline arm runs the same workload on a
@@ -305,7 +308,7 @@ full: a collapsed step whose own drawn $\varepsilon$ lies inside the
 benign zone ($\varepsilon > -s$) cannot have been collapsed by its own
 prediction error, so it is attributed to cascade, excluded from
 $P(\varepsilon)$, and reported separately. The main sweep runs three
-seeds per cell. The slack and clock-skew cells (Sections~\ref{sec:cliff},
+seeds per cell. The slack and clock-offset cells (Sections~\ref{sec:cliff},
 \ref{sec:skew}) are single-seed with common draws across conditions,
 which isolates the varied knob but leaves their uncertainties per-step
 rather than per-run; and steps within a run are not independent, because
@@ -373,8 +376,9 @@ engineered idle margin at every circuit boundary, the only budget an
 early error can draw on. Late errors are absorbed at \plateslope$\times$
 the lateness; early errors beyond the slack tear paths down mid-transfer,
 stranding data on \drainx$\times$ slower paths, collapsing toward
-\pceil~s. Tolerance: $\approx$\pcliffHi~ms early,
-$\approx$\platetol~ms late.}
+\pceil~s. Tolerance: $\approx$\pcliffHi~ms early;
+$\approx$\platetol~ms late, extrapolated at the fitted slope
+(measured to $+\platemax$~ms).}
 \label{fig:penalty}
 \end{figure}
 
@@ -395,9 +399,9 @@ in-flight remainder strands at \drainx$\times$ lower rate, and the step
 collapses toward the \pceil~s all-trickle ceiling: the cost of never
 switching at all. Across steps it costs even more, because a torn-down
 transfer also re-pays the transport layer's recovery on later iterations
-(Section~\ref{sec:cascade}). Late tolerance ${\approx}\platetol$~ms
-against early tolerance ${\approx}\pcliffHi$~ms is a
-${\sim}\pasym\times$ asymmetry. It is the central design constraint for
+(Section~\ref{sec:cascade}). The extrapolated late tolerance of
+${\approx}\platetol$~ms against the measured early tolerance of
+${\approx}\pcliffHi$~ms is a ${\sim}\pasym\times$ asymmetry. It is the central design constraint for
 scheduling circuits inside a training job.
 
 \subsection{The cliff is the slack, an engineered constant}
@@ -599,7 +603,7 @@ not true by construction. $\xi$ offsets every scheduled fabric action
 at the actuation layer; the logged prediction and the event-driven
 teardown path are untouched. Early-side superposition is therefore an
 empirical question, not an identity of the emulator. The experiment was
-pre-registered: skew-only cells at $\xi\in\{-5,-8,-12,-20,+50\}$~ms must
+pre-registered: offset-only cells at $\xi\in\{-5,-8,-12,-20,+50\}$~ms must
 land on Fig.~\ref{fig:penalty}'s curve at abscissa $\xi$; an additivity
 cell (bias $-5$~ms, $\xi=-5$~ms, each individually free) must collapse
 like $\varepsilon=-10$~ms; a cancellation cell (bias $+15$~ms,
@@ -619,7 +623,7 @@ p50 of the per-step all-to-all).}
 $\varepsilon_{\mathrm{total}}$ & \textbf{Collapsed} & \textbf{p50 (ms)} \\
 \midrule
 oracle        & $0$   & $0$   & $0$   & 2/18  & 652 \\
-skew only     & $0$   & $-5$  & $-5$  & 1/18  & 648 \\
+offset only   & $0$   & $-5$  & $-5$  & 1/18  & 648 \\
               & $0$   & $-8$  & $-8$  & 0/18  & 641 \\
               & $0$   & $-12$ & $-12$ & 13/18 & 8224 \\
               & $0$   & $-20$ & $-20$ & 18/18$^{\dagger}$ & 11473 \\
@@ -637,22 +641,22 @@ exists and the count is read from raw step times, not the relative
 collapse flag.\par}
 \end{table}
 
-The pre-registered predictions hold where they are sharp. The skew-only
+The pre-registered predictions hold where they are sharp. The offset-only
 cliff falls in the same $[-12,-9)$~ms bin as the bias-only cliff of
 Table~\ref{tab:cliff}: $\xi=-8$~ms is uniformly benign, $\xi=-12$~ms
 collapses 13 of 18 steps. The late side is linear at the same slope:
 $\xi=+50$~ms costs $+48$~ms of median step time over the same run's
-oracle. Additivity holds. Bias $-5$~ms alone is benign. Skew $-5$~ms
+oracle. Additivity holds. Bias $-5$~ms alone is benign. Offset $-5$~ms
 alone is benign. Their sum, $\varepsilon_{\mathrm{total}}=-10$~ms, sits
 just past the cliff and collapses 5 of 18 steps: two individually
-harmless errors collapse together. Deep skew behaves like deep
+harmless errors collapse together. Deep offset behaves like deep
 earliness, saturating every round at the stranding ceiling. The
 cancellation cell is supportive but not dispositive: at
 $\varepsilon_{\mathrm{total}}=0$ it collapses 5/18, within the 2--5/18
 band spanned by this testbed's $\varepsilon\equiv0$ controls
 (spontaneous cascades, Section~\ref{sec:cascade}). That is consistent
 with full cancellation, though a single-seed cell cannot exclude a
-small residual skew-specific effect.
+small residual offset-specific effect.
 
 We state the conclusion at the width the experiment supports: \emph{in
 this scheduling architecture, clock-relative actuation error enters the
@@ -724,20 +728,14 @@ it to the error extends the tolerable prediction error from \psigstar{}
 to \sthreeSigOpt~ms on this testbed. The limitations are stated where
 they bind: a single-host emulator with TCP transport, so magnitudes are
 ours while shapes and mechanisms are the claim; Gaussian injected error
-in place of a measured predictor; single-seed slack and skew cells read
+in place of a measured predictor; single-seed slack and clock-offset
+cells read
 for locations, not tail probabilities. The next experiment is the
 missing distribution: profile a real training job, predict its
 collective starts, and place that predictor's empirical signed-error
 distribution on these curves. Precision time made the fabric's deadline
 meetable. These curves price what the deadline's input, the prediction,
 must deliver.
-
-\section*{Acknowledgment}
-Per IEEE publication policy on AI-generated text, the authors disclose
-that manuscript prose throughout this paper was drafted and revised with
-the assistance of Claude (Anthropic)~\cite{claude2026}, under the
-authors' direction. All experiments, measurements, analyses, and
-technical claims are the authors' own.
 
 \bibliographystyle{IEEEtran}
 \bibliography{ispcs2026}
