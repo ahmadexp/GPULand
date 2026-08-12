@@ -95,3 +95,21 @@ A=619.7 with C=10.2 gives 273, current fit gives 239) — provenance unknown.
 
 Both scripts are stdlib-only (argparse/csv/math/statistics/collections/
 pathlib) per CLAUDE.md.
+
+## Addendum (same day): author adopted regenerated slack3 values
+
+Decision: use the generator's output as the values of record. Ran
+`make_slack3.py --out paper/data`, refreshing `slack3.tex` +
+`slack3_model_60.dat` / `region` / `ridge`. Changes:
+
+- `\sthreeCeff` 10.2 → **16.4 s** (now the actual collapse-branch fit;
+  consistent with `\pceil` = 16.3 s)
+- `\sthreeSigOpt` 253 → **239 ms** (the old 253 matched no tested
+  provenance)
+- `\sthreeCoefLo/Hi` 1.7/3.2 → **2.0/3.3**
+
+Measured dots (`meas_60`, `cells_win`, `cells_lose`) unchanged
+(byte-identical before and after). Prose impact: the "~30×" extension
+claim now recomputes as 239/8 = 29.9 (tighter than 253/8 = 31.6); the
+fig caption's "from measured pieces (C_eff)" statement is now true
+(16.4 is fitted, 10.2 was hand-set). Paper recompiles clean.
