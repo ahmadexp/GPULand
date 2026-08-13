@@ -284,7 +284,7 @@ Known error is injected into the prediction:
 $\hat t = t_{\mathrm{true}} + \varepsilon$, with $\varepsilon$ either
 deterministic (bias cells) or drawn per step from a standardized
 distribution at scale $\sigma$ (injected cells). Timer wake error is
-$\ll100~\mu$s and the controller pre-fires flips by its learned apply
+$\ll100~\mu$s and the controller pre-fires reconfigurations by its learned apply
 duration, so circuits are live, not merely requested, at the scheduled
 instant. The baseline arm runs the same workload on a
 \oversub:1 oversubscribed packet spine.
@@ -386,12 +386,14 @@ $\approx$\platetol~ms late, extrapolated at the fitted slope
 Fig.~\ref{fig:penalty} is the paper's central measurement. On the late
 side the penalty is linear at slope \plateslope: a reconfiguration $\varepsilon$
 late merely adds $\varepsilon$, because the previous configuration keeps
-carrying traffic (at trickle) until the flip. The circuit fabric stays
+carrying traffic (at trickle) until the reconfiguration. The circuit
+fabric stays
 faster than the packet baseline out to $\varepsilon\approx+\platetol$~ms,
 more than twelve round durations (linearity measured to
 $+\platemax$~ms; the crossing itself is \platefit{} at the fitted
 slope). On the early side there is a free zone of barely \pcliffHi~ms,
-then a cliff. An early flip tears down circuits mid-transfer. The
+then a cliff. An early reconfiguration tears down circuits
+mid-transfer. The
 in-flight remainder strands at \drainx$\times$ lower rate, and the step
 collapses toward the \pceil~s all-trickle ceiling: the cost of never
 switching at all. Across steps it costs even more, because a torn-down
