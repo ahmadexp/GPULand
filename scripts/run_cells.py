@@ -51,7 +51,8 @@ ITERS = int(os.environ.get("ITERS", "30"))
 WARMUP = int(os.environ.get("WARMUP", "12"))   # C3: 24 NCCL pairs must ramp
 DELTA_R_MS = float(os.environ.get("DELTA_R_MS", "25"))  # C2: 6-pair apply ~10 ms eats delta_r=10
 SLACK_MS = float(os.environ.get("SLACK_MS", "10"))
-CLOCK_SKEW_MS = float(os.environ.get("CLOCK_SKEW_MS", "0"))
+CLOCK_OFFSET_MS = float(os.environ.get(
+    "CLOCK_OFFSET_MS", os.environ.get("CLOCK_SKEW_MS", "0")))  # retired env spelling accepted
 # E1 (organic predictor) knobs — env-driven like SLACK_MS so a driver script
 # can sweep one condition per invocation (see scripts/predictor.sh)
 JITTER_DIST = os.environ.get("JITTER_DIST", "uniform")
@@ -432,7 +433,7 @@ def manifest(cell: Cell, run_dir: Path, ctrl_start: dict | None,
         "cell": cell.name, "arm": cell.arm,
         "sigma_ms": cell.sigma, "bias_ms": cell.bias, "dist": cell.dist,
         "guard_ms": cell.guard, "slack_ms": SLACK_MS, "delta_r_ms": DELTA_R_MS,
-        "clock_skew_ms": CLOCK_SKEW_MS,
+        "clock_offset_ms": CLOCK_OFFSET_MS,
         # E1 predictor + jitter record: an organic cell's result is
         # meaningless without both (the predictor and what it faced)
         "predictor": {"alpha": cell.alpha, "quantile": cell.quantile,
@@ -520,7 +521,7 @@ def run_cell(cell: Cell) -> bool:
                          "--subphases", str(cell.subphases),
                          "--delta-r-ms", str(DELTA_R_MS),
                          "--slack-ms", str(SLACK_MS),
-                         "--clock-skew-ms", str(CLOCK_SKEW_MS),
+                         "--clock-offset-ms", str(CLOCK_OFFSET_MS),
                          "--guard-ms", str(cell.guard),
                          "--t-sub-ms", str(round(cell.t_sub_ms, 2)),
                          "--seed", str(cell.seed)]

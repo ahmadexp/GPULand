@@ -83,7 +83,7 @@ scripts/
   plot_cells.py            fig-curve / fig-family / fig-guard
   ucurve.sh                U-curve driver: E[cost] vs slack s at fixed σ
 tests/              off-box unit suite (controller schedule walk, reconcile,
-                    clock skew, power gates — no GPUs or root needed)
+                    clock offset, power gates — no GPUs or root needed)
 docs/design.md      experiment design + data-plane rationale
 lab-notes/          dated notes: every session with results or decisions
 var/                runtime state and calibration output (gitignored)
@@ -194,7 +194,8 @@ that number.
       exactly as the slack hypothesis predicts (no injected error needed),
       and sl50-n30 (s/σ = 1.67) is the first measured win under noise
       ([proposal + update](lab-notes/2026-07-28-slack-sweep-proposal.md))
-- [x] **Clock-skew injection, Arm U** (2026-07-30): `--clock-skew-ms`
+- [x] **Clock-offset injection, Arm U** (2026-07-30): `--clock-offset-ms`
+      (renamed 2026-08-12 from `--clock-skew-ms`, which still parses)
       offsets actuation deadlines only, separating clock-sync error ξ from
       prediction error ε on the same axis; 10 cells, 0 aborts, 0 wedge
       events ([lab note](lab-notes/2026-07-30-clock-skew-results.md))

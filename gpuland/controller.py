@@ -28,12 +28,14 @@ that t̂ - g - δ_r is already past, reconf fires immediately and the
 circuits go live δ_r later — the stall this causes is the phenomenon being
 measured, not an error to hide.
 
---clock-skew-ms (ξ) models a fabric actuator whose clock runs ξ off the
+--clock-offset-ms (ξ) models a fabric actuator whose clock runs ξ off the
 job's: it offsets the *scheduled* warm/reconf deadlines only (t_up and
 reactive teardown are unaffected — see _schedule_cycle). ε_pred (the
-predictor's own error, logged as eps_ms) and ξ (skew_ms) are logically
+predictor's own error, logged as eps_ms) and ξ (offset_ms) are logically
 separate error sources injected at different layers; ε_total = eps_ms +
-skew_ms is the quantity the per-step penalty analysis actually cares about.
+offset_ms is the quantity the per-step penalty analysis actually cares
+about. `--clock-skew-ms` is the retired spelling (pre-2026-08-12): ξ is a
+phase constant, and PTP vocabulary reserves "skew" for rate error.
 
 Predictor modes (the x-axis of the experiment):
 
@@ -379,7 +381,7 @@ class DryFabric:
 class Controller:
     def __init__(self, fab, schedule: list[set[tuple[int, int]]], delta_r_ns: int,
                  guard_ns: int, predictor, ranks: int, log_path: Path,
-                 slack_ns: int = 0, t_sub_ns: int = 0, clock_skew_ns: int = 0):
+                 slack_ns: int = 0, t_sub_ns: int = 0, clock_offset_ns: int = 0):
         self.fab = fab
         self.schedule = schedule            # ordered circuit configurations
         self.pairs = max(schedule, key=len)  # largest config: prime / seeding
@@ -387,7 +389,7 @@ class Controller:
         self.guard_ns = guard_ns
         self.slack_ns = slack_ns
         self.t_sub_ns = t_sub_ns            # fallback when sched omits it
-        self.clock_skew_ns = clock_skew_ns  # fabric-actuator clock offset (Arm U)
+        self.clock_offset_ns = clock_offset_ns  # fabric-actuator clock offset (Arm U)
         self.pred = predictor
         self.ranks = ranks
         self.timer = Timer()
@@ -617,19 +619,19 @@ class Controller:
         self.log(kind="predict", iter=n, mode=self.pred.name, t_hat_ns=t_hat_ns,
                  t_true_ns=t_true_ns,
                  eps_ms=None if eps_ms is None else round(eps_ms, 3),
-                 skew_ms=round(self.clock_skew_ns / MS, 3),
+                 offset_ms=round(self.clock_offset_ns / MS, 3),
                  t_sub_ns=t_sub, allot_ns=allot, subphases=len(self.schedule),
                  late_ms=round((now - t_first) / MS, 3) if now > t_first else 0.0)
         acts = []
         for k, cfg_pairs in enumerate(self.schedule):
             t_live_target = t_hat_ns - self.guard_ns + k * allot
-            # ξ (clock_skew_ns) offsets only the *scheduled* deadline — the
+            # ξ (clock_offset_ns) offsets only the *scheduled* deadline — the
             # fabric actuator's clock runs ξ off the job's. t_up (in
             # _fire_reconf) derives from the actual reconf fire time, so it
-            # inherits the skew automatically; do not add ξ there too.
-            # t_live_target stays unskewed so live_err_ms measures the
-            # *induced* lateness/earliness against the unskewed target.
-            t_reconf = max(now, t_live_target - self.delta_r_ns + self.clock_skew_ns)
+            # inherits the offset automatically; do not add ξ there too.
+            # t_live_target stays unshifted so live_err_ms measures the
+            # *induced* lateness/earliness against the unshifted target.
+            t_reconf = max(now, t_live_target - self.delta_r_ns + self.clock_offset_ns)
             # cold netlink applies cost ~2.4 ms/flip vs ~1 ms warm (CPU
             # idle-state / frequency ramp): touch the incoming config's pairs
             # (state-neutral — they are at trickle; consecutive matchings are
@@ -840,13 +842,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                       ranks=args.ranks, log_path=Path(args.log),
                       slack_ns=int(args.slack_ms * MS),
                       t_sub_ns=int(args.t_sub_ms * MS),
-                      clock_skew_ns=int(args.clock_skew_ms * MS))
+                      clock_offset_ns=int(args.clock_offset_ms * MS))
     ctrl.resid_warmup = args.resid_warmup
     ctrl.log(kind="start", mode=args.mode,
              schedule=[sorted(p) for p in schedule],
              delta_r_ms=args.delta_r_ms, guard_ms=args.guard_ms,
              slack_ms=args.slack_ms, t_sub_ms=args.t_sub_ms,
-             clock_skew_ms=args.clock_skew_ms,
+             clock_offset_ms=args.clock_offset_ms,
              sigma_ms=args.sigma_ms, bias_ms=args.bias_ms, dist=args.dist,
              seed=args.seed, alpha=args.alpha, ranks=args.ranks,
              quantile=args.quantile, window=args.window,
@@ -854,10 +856,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     ctrl.prime()
     ctrl.timer.start()
     listen(ctrl, args.port)
-    skew_note = f" ξ={args.clock_skew_ms:+.1f}ms" if args.clock_skew_ms else ""
+    offset_note = f" ξ={args.clock_offset_ms:+.1f}ms" if args.clock_offset_ms else ""
     print(f"controller: mode={args.mode} {len(schedule)} configs "
           f"× {len(ctrl.pairs)} circuits, δ_r={args.delta_r_ms}ms "
-          f"g={args.guard_ms}ms s={args.slack_ms}ms{skew_note} — "
+          f"g={args.guard_ms}ms s={args.slack_ms}ms{offset_note} — "
           f"listening on :{args.port}")
     try:
         ctrl.shutdown.wait()
@@ -940,10 +942,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--t-sub-ms", type=float, default=135.0,
                    help="nominal sub-phase duration fallback when the sched "
                         "datagram omits t_sub_ns")
-    p.add_argument("--clock-skew-ms", type=float, default=0.0,
+    p.add_argument("--clock-offset-ms", "--clock-skew-ms",
+                   dest="clock_offset_ms", type=float, default=0.0,
                    help="fabric-actuator clock offset ξ: scheduled warm/reconf "
                         "deadlines fire ξ early (negative) or late (positive); "
-                        "reactive teardown is unaffected")
+                        "reactive teardown is unaffected. --clock-skew-ms is "
+                        "the retired spelling (pre-2026-08-12 commands)")
     p.add_argument("--max-circuits", type=int, default=6,
                    help="assertion (not a scheduler): no config may need more")
     p.add_argument("--ranks", type=int, default=7,
