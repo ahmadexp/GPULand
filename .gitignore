@@ -10,3 +10,6 @@ var/calibration/*
 !var/calibration/timer.json
 .venv/
 .worktrees/
+.DS_Store
+*.pptx
+*.pdf

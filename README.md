@@ -16,7 +16,7 @@ the OCP Time Appliances Project.
 **Headline result.** At the as-built per-boundary slack s = 10 ms the
 predictive fabric beats packet only while prediction error σ ≲ 8–11 ms.
 Sizing the slack to the error (s ≈ 3σ) stretches the win region to
-σ*_opt ≈ 253 ms: at σ = 60 ms the same fabric flips from losing 3× to
+σ*_opt ≈ 239 ms: at σ = 60 ms the same fabric flips from losing 3× to
 winning 2×, bought with ~0.5 s of idle margin per step
 ([lab note](lab-notes/2026-07-30-slack-3sigma-ucurve.md)).
 
@@ -201,8 +201,8 @@ that number.
       events ([lab note](lab-notes/2026-07-30-clock-skew-results.md))
 - [x] **The 3σ U-curve** (2026-07-30): E[cost] vs s measured over a 72×
       range of s — slack tax **T_step = 619 + 2.97·s ms** (the allotment
-      model's N−1 tax), win-region ridge s*/σ ∈ [1.7, 3.2], σ*_opt ≈
-      253 ms, tax-alone kill at s ≈ 587 ms
+      model's N−1 tax), win-region ridge s*/σ ∈ [2.0, 3.3], σ*_opt ≈
+      239 ms, tax-alone kill at s ≈ 587 ms
       ([lab note](lab-notes/2026-07-30-slack-3sigma-ucurve.md))
 - [x] **E1 harness — predictor in the loop** (2026-08-10): three *organic*
       predictors (`ewma` anchored, `quantile` = the "err late" rule as a
